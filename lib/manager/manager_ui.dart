@@ -120,17 +120,15 @@ void mSnack(BuildContext context, String text) {
 // ───────────────────────── Text styles ─────────────────────────
 
 const TextStyle mTitle = TextStyle(
-  fontFamily: AppFonts.heading,
   fontSize: 32,
-  fontWeight: FontWeight.w400,
+  fontWeight: FontWeight.w700,
   color: MColors.text,
   height: 1.1,
 );
 const TextStyle mSubtitle = TextStyle(fontSize: 15, color: MColors.muted);
 const TextStyle mSection = TextStyle(
-  fontFamily: AppFonts.heading,
   fontSize: 21,
-  fontWeight: FontWeight.w400,
+  fontWeight: FontWeight.w600,
   color: MColors.text,
 );
 const TextStyle mCaps = TextStyle(

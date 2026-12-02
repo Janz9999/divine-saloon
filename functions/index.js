@@ -1,29 +1,44 @@
 // functions/index.js
 //
-// Stripe payments for booking deposits.
+// Stripe payments for booking deposits (GBP), plus in-app account deletion.
 //
 // Money flow: these functions use the salon's OWN Stripe account (the
 // manager's), so every payment lands in that account's balance and Stripe
 // pays it out automatically to the business bank account set in
-// Stripe Dashboard → Settings → Payouts. Nothing passes through any other
-// account.
+// Stripe Dashboard → Settings → Payouts.
 //
-// Bookings: when Stripe confirms a payment, the webhook creates the booking in
-// Firestore (bookings/{BK-xxxxx}) — the app never creates bookings itself.
+// Payment flow (app uses flutter_stripe's Payment Sheet):
+//  1. App → createBookingPaymentIntent: the server validates the booking,
+//     fixes the amount (£10 deposit, in pence) and currency (gbp), records a
+//     `payments/{id}` doc as "pending" and returns the PaymentIntent's
+//     clientSecret. No booking exists yet.
+//  2. App shows the Payment Sheet. Card details go straight to Stripe.
+//  3. App → confirmBookingPayment: the server asks STRIPE whether the
+//     PaymentIntent succeeded (the app's word is never trusted) and only then
+//     creates `bookings/{BK-xxxxx}`.
+//  4. Stripe → stripeWebhook (payment_intent.succeeded): does the same as
+//     step 3, so the booking is still created if the app was closed right
+//     after paying. Steps 3 and 4 are idempotent — never a double booking.
+//  If the customer cancels: App → cancelBookingPayment cancels the
+//  PaymentIntent so it can never be charged later. Abandoned ones are swept up
+//  hourly by cleanupAbandonedPayments.
 //
 // Security:
-//  • The Stripe secret key and webhook secret are Firebase secrets — never in the app.
-//  • The amount is set HERE, not by the app, so it can't be tampered with.
-//  • Card details are entered on Stripe's hosted Checkout page only; they
-//    never touch this app or these servers.
-//  • A payment is only marked "paid" by Stripe's signed webhook.
+//  • The Stripe secret key and webhook secret are Firebase secrets — never in the app:
+//      firebase functions:secrets:set STRIPE_SECRET_KEY
+//      firebase functions:secrets:set STRIPE_WEBHOOK_SECRET
+//  • The amount and currency are set HERE; whatever the app sends is only checked against them.
+//  • Firestore rules forbid the app from creating bookings or payments.
 
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
 const { initializeApp } = require("firebase-admin/app");
-const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { getAuth } = require("firebase-admin/auth");
+const { getStorage } = require("firebase-admin/storage");
 const Stripe = require("stripe");
 
 initializeApp();
@@ -35,16 +50,21 @@ setGlobalOptions({ region: REGION, maxInstances: 10 });
 const STRIPE_SECRET_KEY = defineSecret("STRIPE_SECRET_KEY");
 const STRIPE_WEBHOOK_SECRET = defineSecret("STRIPE_WEBHOOK_SECRET");
 
-// Booking deposit, in pence. Keep in sync with the app's "Book Now £10" label.
+// Booking deposit, in pence. Keep in sync with the app's "Book Now £10" label
+// (lib/customer/treatment_booking_screen.dart → _depositAmount).
 const DEPOSIT_PENCE = 1000;
 const CURRENCY = "gbp";
+const SALON_TIME_ZONE = "Europe/London";
+
+// PaymentIntent states in which it can still be cancelled (i.e. not paid).
+const CANCELLABLE = new Set([
+  "requires_payment_method",
+  "requires_confirmation",
+  "requires_action",
+  "requires_capture",
+]);
 
 const stripeClient = () => new Stripe(STRIPE_SECRET_KEY.value());
-
-function returnPageUrl() {
-  const project = process.env.GCLOUD_PROJECT;
-  return `https://${REGION}-${project}.cloudfunctions.net/paymentReturn`;
-}
 
 function requireString(data, key, max) {
   const v = data?.[key];
@@ -54,10 +74,42 @@ function requireString(data, key, max) {
   return v.trim();
 }
 
+/** Today's date in the salon's time zone, as YYYY-MM-DD. */
+function todayInLondon() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: SALON_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+/** Loads payments/{id} and checks it belongs to the caller. */
+async function ownedPayment(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Please log in.");
+  const paymentId = requireString(request.data, "paymentId", 64);
+  const ref = db.collection("payments").doc(paymentId);
+  const snap = await ref.get();
+  if (!snap.exists || snap.get("uid") !== request.auth.uid) {
+    throw new HttpsError("not-found", "Payment not found.");
+  }
+  return { paymentId, ref, snap };
+}
+
+/** "Visa ending in 4242" / "Apple Pay" / "Google Pay" / "Card". */
+function paymentMethodLabel(pi) {
+  const card = pi.latest_charge?.payment_method_details?.card;
+  if (!card) return "Card";
+  if (card.wallet?.type === "apple_pay") return "Apple Pay";
+  if (card.wallet?.type === "google_pay") return "Google Pay";
+  const brand = card.brand === "amex" ? "Amex" : card.brand.charAt(0).toUpperCase() + card.brand.slice(1);
+  return `${brand} ending in ${card.last4}`;
+}
+
 // ─────────────────────────────────────────────────────────────
-// 1. App → create a Stripe Checkout page for the £10 deposit.
+// 1. App → create a PaymentIntent for the £10 deposit.
 // ─────────────────────────────────────────────────────────────
-exports.createCheckoutSession = onCall(
+exports.createBookingPaymentIntent = onCall(
   { secrets: [STRIPE_SECRET_KEY] },
   async (request) => {
     if (!request.auth) {
@@ -71,10 +123,25 @@ exports.createCheckoutSession = onCall(
     const time = requireString(data, "time", 5); // HH:MM
     const phone = requireString(data, "phone", 30);
     const customerName = typeof data.customerName === "string" ? data.customerName.trim().slice(0, 80) : "";
-    const servicePrice = Number.isInteger(data.servicePrice) ? data.servicePrice : null;
+    const servicePrice = Number.isInteger(data.servicePrice) && data.servicePrice >= 0 ? data.servicePrice : null;
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
       throw new HttpsError("invalid-argument", "Invalid date or time.");
+    }
+    if (date < todayInLondon()) {
+      throw new HttpsError("invalid-argument", "That date has already passed.");
+    }
+
+    // The server decides the price. If the app sent an amount / currency,
+    // it must match — a mismatch means an out-of-date app or tampering.
+    if (data.currency !== undefined && String(data.currency).toLowerCase() !== CURRENCY) {
+      throw new HttpsError("invalid-argument", "Payments are only taken in GBP.");
+    }
+    if (data.amount !== undefined && data.amount !== DEPOSIT_PENCE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The deposit amount has changed. Please update the app and try again.",
+      );
     }
 
     const paymentRef = db.collection("payments").doc();
@@ -92,76 +159,126 @@ exports.createCheckoutSession = onCall(
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    const stripe = stripeClient();
-    const back = returnPageUrl();
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      client_reference_id: paymentRef.id,
-      customer_email: request.auth.token.email || undefined,
-      line_items: [
+    try {
+      const stripe = stripeClient();
+      const intent = await stripe.paymentIntents.create(
         {
-          quantity: 1,
-          price_data: {
-            currency: CURRENCY,
-            unit_amount: DEPOSIT_PENCE,
-            product_data: {
-              name: `Booking deposit – ${serviceName}`,
-              description: `${date} at ${time}`,
-            },
-          },
+          amount: DEPOSIT_PENCE,
+          currency: CURRENCY,
+          // Cards, Apple Pay and Google Pay — all in-app, no browser redirects.
+          automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+          description: `Deposit: ${serviceName} on ${date} ${time}`,
+          receipt_email: request.auth.token.email || undefined,
+          metadata: { paymentId: paymentRef.id, uid },
         },
-      ],
-      metadata: { paymentId: paymentRef.id, uid },
-      payment_intent_data: {
-        metadata: { paymentId: paymentRef.id, uid },
-        description: `Deposit: ${serviceName} on ${date} ${time}`,
-      },
-      // Stripe's minimum; unpaid pages expire after 30 minutes.
-      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-      success_url: `${back}?result=success`,
-      cancel_url: `${back}?result=cancel`,
-    });
+        { idempotencyKey: `booking-deposit-${paymentRef.id}` },
+      );
 
-    await paymentRef.update({ sessionId: session.id });
-    return { paymentId: paymentRef.id, url: session.url };
+      await paymentRef.update({ paymentIntentId: intent.id });
+      return {
+        paymentId: paymentRef.id,
+        paymentIntentId: intent.id,
+        clientSecret: intent.client_secret,
+        amount: intent.amount,
+        currency: intent.currency,
+      };
+    } catch (err) {
+      logger.error("Could not create PaymentIntent", err);
+      await paymentRef.update({ status: "failed" }).catch(() => {});
+      throw new HttpsError("unavailable", "Could not start the payment. Please try again.");
+    }
   },
 );
 
 // ─────────────────────────────────────────────────────────────
-// 2. App → customer gave up waiting: close the Checkout page so it
-//    can't be paid later without a booking. Reports if it was already paid.
+// 2. App → "the Payment Sheet says it's paid". Checked with Stripe,
+//    then the booking is created. Returns { status, bookingRef? }.
 // ─────────────────────────────────────────────────────────────
-exports.cancelCheckoutSession = onCall(
+exports.confirmBookingPayment = onCall(
   { secrets: [STRIPE_SECRET_KEY] },
   async (request) => {
-    if (!request.auth) throw new HttpsError("unauthenticated", "Please log in.");
-    const paymentId = requireString(request.data, "paymentId", 64);
-
-    const ref = db.collection("payments").doc(paymentId);
-    const snap = await ref.get();
-    if (!snap.exists || snap.get("uid") !== request.auth.uid) {
-      throw new HttpsError("not-found", "Payment not found.");
+    const { paymentId, snap } = await ownedPayment(request);
+    if (snap.get("bookingRef")) {
+      return { status: "paid", bookingRef: snap.get("bookingRef") };
     }
-    const sessionId = snap.get("sessionId");
-    if (!sessionId || snap.get("status") !== "pending") {
-      return { status: snap.get("status") };
-    }
+    const intentId = snap.get("paymentIntentId");
+    if (!intentId) throw new HttpsError("failed-precondition", "Payment was never started.");
 
     const stripe = stripeClient();
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
-    if (session.status === "complete") {
-      return { status: "paid" }; // the webhook will (or did) record it
+    const pi = await stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+
+    if (pi.status === "succeeded") {
+      const bookingRef = await createBookingForPayment(paymentId, pi);
+      if (!bookingRef) {
+        throw new HttpsError(
+          "internal",
+          "Your payment needs checking by the salon. Please contact them — you won't be charged twice.",
+        );
+      }
+      return { status: "paid", bookingRef };
     }
-    if (session.status === "open") {
-      await stripe.checkout.sessions.expire(sessionId);
+    // e.g. "processing" — the webhook will finish it when Stripe settles.
+    return { status: pi.status };
+  },
+);
+
+// ─────────────────────────────────────────────────────────────
+// 3. App → customer closed the Payment Sheet / left the screen.
+//    Cancels the PaymentIntent so it can never be charged without a booking.
+// ─────────────────────────────────────────────────────────────
+exports.cancelBookingPayment = onCall(
+  { secrets: [STRIPE_SECRET_KEY] },
+  async (request) => {
+    const { paymentId, ref, snap } = await ownedPayment(request);
+    if (snap.get("status") !== "pending") return { status: snap.get("status") };
+
+    const intentId = snap.get("paymentIntentId");
+    if (intentId) {
+      const result = await cancelIntentIfUnpaid(stripeClient(), intentId);
+      if (result === "succeeded") {
+        // Paid after all — make sure the booking exists.
+        const pi = await stripeClient().paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+        const bookingRef = await createBookingForPayment(paymentId, pi);
+        return { status: "paid", bookingRef };
+      }
+      if (result === "processing") return { status: "processing" };
     }
-    await ref.update({ status: "cancelled" });
+    await markPaymentIf(ref, "pending", { status: "cancelled" });
     return { status: "cancelled" };
   },
 );
 
+/** Cancels a PaymentIntent unless it's already paid. Returns its final status. */
+async function cancelIntentIfUnpaid(stripe, intentId) {
+  const pi = await stripe.paymentIntents.retrieve(intentId);
+  if (CANCELLABLE.has(pi.status)) {
+    try {
+      const cancelled = await stripe.paymentIntents.cancel(intentId, {
+        cancellation_reason: "abandoned",
+      });
+      return cancelled.status;
+    } catch (err) {
+      // Lost a race with the customer paying — re-check.
+      const again = await stripe.paymentIntents.retrieve(intentId);
+      return again.status;
+    }
+  }
+  return pi.status;
+}
+
+async function markPaymentIf(ref, expectedStatus, update) {
+  await db.runTransaction(async (tx) => {
+    const s = await tx.get(ref);
+    if (s.exists && s.get("status") === expectedStatus) tx.update(ref, update);
+  });
+}
+
 // ─────────────────────────────────────────────────────────────
-// 3. Stripe → signed webhook. The ONLY place a payment becomes "paid".
+// 4. Stripe → signed webhook. Backup path that creates the booking even if
+//    the app never called confirmBookingPayment (closed, crashed, offline).
+//    Stripe Dashboard → Developers → Webhooks → endpoint .../stripeWebhook,
+//    events: payment_intent.succeeded, payment_intent.payment_failed,
+//            payment_intent.canceled
 // ─────────────────────────────────────────────────────────────
 exports.stripeWebhook = onRequest(
   { secrets: [STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET] },
@@ -181,40 +298,17 @@ exports.stripeWebhook = onRequest(
     }
 
     try {
-      const session = event.data.object;
-      const paymentId = session?.metadata?.paymentId;
+      const obj = event.data.object;
+      const paymentId = obj?.metadata?.paymentId;
 
-      if (paymentId && event.type === "checkout.session.completed" && session.payment_status === "paid") {
-        // Look up how they paid, for the booking's "paid with" label.
-        let methodLabel = "Card";
-        try {
-          const pi = await stripe.paymentIntents.retrieve(session.payment_intent, {
-            expand: ["latest_charge"],
-          });
-          const card = pi.latest_charge?.payment_method_details?.card;
-          if (card?.wallet?.type === "apple_pay") methodLabel = "Apple Pay";
-          else if (card?.wallet?.type === "google_pay") methodLabel = "Google Pay";
-          else if (card) {
-            const brand = card.brand === "amex" ? "Amex" : card.brand.charAt(0).toUpperCase() + card.brand.slice(1);
-            methodLabel = `${brand} ending in ${card.last4}`;
-          }
-        } catch (e) {
-          logger.warn("Could not read payment method", e.message);
-        }
-
-        await createBookingForPayment(paymentId, {
-          amountPaid: session.amount_total,
-          paymentIntentId: session.payment_intent,
-          methodLabel,
-        });
-      } else if (paymentId && event.type === "checkout.session.expired") {
-        const ref = db.collection("payments").doc(paymentId);
-        await db.runTransaction(async (tx) => {
-          const snap = await tx.get(ref);
-          if (snap.exists && snap.get("status") === "pending") {
-            tx.update(ref, { status: "expired" });
-          }
-        });
+      if (paymentId && event.type === "payment_intent.succeeded") {
+        const pi = await stripe.paymentIntents.retrieve(obj.id, { expand: ["latest_charge"] });
+        await createBookingForPayment(paymentId, pi);
+      } else if (paymentId && event.type === "payment_intent.canceled") {
+        await markPaymentIf(db.collection("payments").doc(paymentId), "pending", { status: "cancelled" });
+      } else if (paymentId && event.type === "payment_intent.payment_failed") {
+        // The customer can retry in the same sheet; just note it.
+        logger.info(`Payment attempt failed for ${paymentId}`, obj.last_payment_error?.code);
       }
       res.json({ received: true });
     } catch (err) {
@@ -225,9 +319,43 @@ exports.stripeWebhook = onRequest(
 );
 
 // ─────────────────────────────────────────────────────────────
-// Turn a paid payment into a booking (plus the manager's alerts).
-// Runs in a transaction and does nothing if the booking already exists,
-// so Stripe re-sending the same webhook can never double-book.
+// 5. Hourly: cancel PaymentIntents left unpaid for over an hour (app killed
+//    while the sheet was open, etc.), so nothing can be charged later.
+// ─────────────────────────────────────────────────────────────
+exports.cleanupAbandonedPayments = onSchedule(
+  { schedule: "every 60 minutes", secrets: [STRIPE_SECRET_KEY] },
+  async () => {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    const pending = await db.collection("payments").where("status", "==", "pending").limit(200).get();
+    const stripe = stripeClient();
+    for (const doc of pending.docs) {
+      const created = doc.get("createdAt");
+      if (!created || created.toMillis() > cutoff) continue;
+      const intentId = doc.get("paymentIntentId");
+      try {
+        if (!intentId) {
+          await markPaymentIf(doc.ref, "pending", { status: "failed" });
+          continue;
+        }
+        const status = await cancelIntentIfUnpaid(stripe, intentId);
+        if (status === "succeeded") {
+          const pi = await stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+          await createBookingForPayment(doc.id, pi);
+        } else if (status === "canceled") {
+          await markPaymentIf(doc.ref, "pending", { status: "cancelled" });
+        }
+      } catch (err) {
+        logger.warn(`Cleanup failed for payment ${doc.id}`, err.message);
+      }
+    }
+  },
+);
+
+// ─────────────────────────────────────────────────────────────
+// Turn a succeeded PaymentIntent into a booking (plus the manager's alerts).
+// Runs in a transaction and does nothing if the booking already exists, so
+// the app, the webhook and Stripe retries can never double-book.
+// Returns the booking reference, or null if the payment didn't match.
 // ─────────────────────────────────────────────────────────────
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FIRST_BOOKING_NUMBER = 10482;
@@ -237,22 +365,42 @@ function money(pence) {
   return Number.isInteger(pounds) ? `£${pounds}` : `£${pounds.toFixed(2)}`;
 }
 
-async function createBookingForPayment(paymentId, { amountPaid, paymentIntentId, methodLabel }) {
+async function createBookingForPayment(paymentId, pi) {
   const paymentRef = db.collection("payments").doc(paymentId);
   const counterRef = db.collection("counters").doc("bookings");
+  const methodLabel = paymentMethodLabel(pi);
 
-  await db.runTransaction(async (tx) => {
+  return db.runTransaction(async (tx) => {
     const paymentSnap = await tx.get(paymentRef);
     if (!paymentSnap.exists) throw new Error(`Payment ${paymentId} not found`);
-    if (paymentSnap.get("bookingRef")) return; // already handled
+    const existing = paymentSnap.get("bookingRef");
+    if (existing) return existing; // already handled
+
+    const p = paymentSnap.data();
+
+    // Never create a booking for a payment that doesn't match what we asked for.
+    const amountPaid = pi.amount_received ?? pi.amount;
+    if (
+      pi.status !== "succeeded" ||
+      pi.currency !== CURRENCY ||
+      amountPaid !== p.amount ||
+      (p.paymentIntentId && p.paymentIntentId !== pi.id)
+    ) {
+      logger.error(`Payment ${paymentId} does not match PaymentIntent ${pi.id}`, {
+        status: pi.status,
+        currency: pi.currency,
+        amountPaid,
+        expected: p.amount,
+      });
+      tx.update(paymentRef, { status: "needs_review", paymentIntentId: pi.id });
+      return null;
+    }
 
     const counterSnap = await tx.get(counterRef);
     const number = counterSnap.exists ? counterSnap.get("next") : FIRST_BOOKING_NUMBER;
     const reference = `BK-${number}`;
 
-    const p = paymentSnap.data();
     const customerName = p.customerName || "Guest";
-    const deposit = (amountPaid ?? p.amount) / 100;
     const [, mm, dd] = p.date.split("-").map(Number);
     const when = `${dd} ${MONTHS[mm - 1]} · ${p.time}`;
     const now = FieldValue.serverTimestamp();
@@ -265,12 +413,17 @@ async function createBookingForPayment(paymentId, { amountPaid, paymentIntentId,
       customerPhone: p.phone || "",
       serviceName: p.serviceName,
       servicePrice: p.servicePrice ?? null,
-      depositPaid: deposit,
+      depositPaid: amountPaid / 100, // pounds (shown in the app)
       date: p.date,
       time: p.time,
       paymentMethod: methodLabel,
       paymentId,
-      status: "pending",
+      // Payment record
+      paymentStatus: "paid",
+      paymentIntentId: pi.id,
+      amountPaid, // pence (Stripe's smallest currency unit)
+      currency: CURRENCY,
+      status: "pending", // waiting for the salon to accept
       createdAt: now,
       doneBy: "",
       doneNotes: "",
@@ -279,7 +432,7 @@ async function createBookingForPayment(paymentId, { amountPaid, paymentIntentId,
     tx.set(db.collection("activity").doc(), {
       kind: "payment",
       title: "Payment received",
-      subtitle: `${money(amountPaid ?? p.amount)} deposit · ${p.serviceName} for ${customerName}`,
+      subtitle: `${money(amountPaid)} deposit · ${p.serviceName} for ${customerName}`,
       at: now,
       bookingRef: reference,
       read: false,
@@ -295,28 +448,106 @@ async function createBookingForPayment(paymentId, { amountPaid, paymentIntentId,
 
     tx.update(paymentRef, {
       status: "paid",
-      amountPaid: amountPaid ?? p.amount,
-      paymentIntentId,
+      amountPaid,
+      paymentIntentId: pi.id,
       methodLabel,
       bookingRef: reference,
       paidAt: now,
     });
+    return reference;
   });
 }
 
 // ─────────────────────────────────────────────────────────────
-// 4. Page Stripe sends the customer back to after paying / cancelling.
+// 6. App → delete the signed-in customer's account (App Store 5.1.1(v) /
+//    Google Play account-deletion requirement).
+//
+//  • Deletes: Firebase Auth user, users/{uid}, profile photo, messages.
+//  • Cancels: upcoming bookings (the salon gets an alert) and any unpaid
+//    PaymentIntents.
+//  • Keeps, anonymised: past bookings and payment records — amount, date and
+//    Stripe IDs only — because UK law requires keeping financial records.
+//    Name and phone number are removed.
 // ─────────────────────────────────────────────────────────────
-exports.paymentReturn = onRequest((req, res) => {
-  const ok = req.query.result === "success";
-  const title = ok ? "Payment complete" : "Payment cancelled";
-  const msg = ok
-    ? "Thank you! Your deposit has been paid. You can close this page and return to the app."
-    : "No payment was taken. You can close this page and return to the app.";
-  res.set("Content-Type", "text/html; charset=utf-8").send(`<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;background:#faf7f2;color:#222;text-align:center}h1{font-size:24px}p{color:#666;max-width:340px;line-height:1.5}</style>
-</head><body><div><h1>${title}</h1><p>${msg}</p></div>
-<script>setTimeout(function(){window.close()},2500)</script></body></html>`);
-});
+exports.deleteAccount = onCall(
+  { secrets: [STRIPE_SECRET_KEY] },
+  async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "Please log in.");
+    const uid = request.auth.uid;
+
+    const userRef = db.collection("users").doc(uid);
+    const userSnap = await userRef.get();
+    const role = userSnap.get("role");
+    if (role === "manager" || role === "worker") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Staff accounts are removed by the salon owner. Please contact the salon.",
+      );
+    }
+
+    const writer = db.bulkWriter();
+    const now = FieldValue.serverTimestamp();
+    const today = todayInLondon();
+
+    // Unpaid payments: cancel in Stripe so they can't be charged later.
+    const payments = await db.collection("payments").where("uid", "==", uid).get();
+    const stripe = stripeClient();
+    for (const doc of payments.docs) {
+      const intentId = doc.get("paymentIntentId");
+      if (doc.get("status") === "pending" && intentId) {
+        try {
+          await cancelIntentIfUnpaid(stripe, intentId);
+        } catch (err) {
+          logger.warn(`Could not cancel ${intentId} during account deletion`, err.message);
+        }
+      }
+      writer.update(doc.ref, {
+        uid: "",
+        phone: "",
+        customerName: "",
+        ...(doc.get("status") === "pending" ? { status: "cancelled" } : {}),
+        accountDeletedAt: now,
+      });
+    }
+
+    // Bookings: cancel upcoming ones, anonymise all.
+    const bookings = await db.collection("bookings").where("customerUid", "==", uid).get();
+    for (const doc of bookings.docs) {
+      const b = doc.data();
+      const upcoming = ["pending", "confirmed"].includes(b.status) && b.date >= today && !b.doneAt;
+      writer.update(doc.ref, {
+        customerUid: "",
+        customerName: "Deleted customer",
+        customerPhone: "",
+        ...(upcoming ? { status: "cancelled" } : {}),
+        accountDeletedAt: now,
+      });
+      if (upcoming) {
+        writer.create(db.collection("activity").doc(), {
+          kind: "cancelled",
+          title: "Booking canceled",
+          subtitle: `${b.serviceName} · ${b.date} ${b.time} (customer deleted their account)`,
+          at: Timestamp.now(),
+          bookingRef: doc.id,
+          read: false,
+        });
+      }
+    }
+
+    const messages = await db.collection("messages").where("customerUid", "==", uid).get();
+    for (const doc of messages.docs) writer.delete(doc.ref);
+
+    writer.delete(userRef);
+    await writer.close();
+
+    try {
+      await getStorage().bucket().file(`profilePhotos/${uid}`).delete({ ignoreNotFound: true });
+    } catch (err) {
+      logger.warn("Could not delete profile photo", err.message);
+    }
+
+    await getAuth().deleteUser(uid);
+    logger.info(`Deleted account ${uid}`);
+    return { deleted: true };
+  },
+);

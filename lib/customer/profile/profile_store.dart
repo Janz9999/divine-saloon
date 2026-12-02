@@ -6,7 +6,7 @@
 // Saved in Firestore in the customer's own users/{uid} document, and the
 // photo in Firebase Storage (see lib/data/session.dart).
 //
-// No card details are kept here — customers pay on Stripe's checkout page.
+// No card details are kept here — customers pay in Stripe's Payment Sheet.
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';

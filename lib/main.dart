@@ -3,19 +3,21 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
 import 'package:flutter/material.dart';
+import 'package:flutter_stripe/flutter_stripe.dart';
 
+import 'config/app_config.dart';
 import 'firebase_options.dart';
 
 import 'customer/salon_detail_screen.dart'; // Customer Page එක Import කිරීම
 import 'customer/booking_store.dart';
+import 'customer/profile/settings_screen.dart' show openPrivacyPolicy;
 import 'data/session.dart';
 import 'customer/customer_nav.dart';
 import 'theme/app_colors.dart';
 import 'manager/manager_shell.dart';
 import 'worker/worker_shell.dart';
-import 'theme/app_text.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,6 +50,35 @@ class _AppBootstrapState extends State<AppBootstrap> {
     }
     Session.instance.start(); // follows sign-in + the user's Firestore profile
     BookingStore.instance.start(); // syncs bookings with Firestore
+    await _initStripe();
+  }
+
+  /// Payments are optional at startup: if Stripe can't be set up, the app
+  /// still opens and the payment screen explains why it can't take payments.
+  static Future<void> _initStripe() async {
+    if (!AppConfig.paymentsEnabled) {
+      if (AppConfig.paymentsSupportedOnThisDevice) {
+        debugPrint(
+          'Stripe: no STRIPE_PUBLISHABLE_KEY — run with '
+          '--dart-define-from-file=config/stripe.test.json',
+        );
+      }
+      return;
+    }
+    if (kReleaseMode && AppConfig.isStripeTestMode) {
+      debugPrint('Stripe: WARNING — release build is using a TEST key.');
+    }
+    try {
+      Stripe.publishableKey = AppConfig.stripePublishableKey;
+      if (AppConfig.appleMerchantId.isNotEmpty) {
+        Stripe.merchantIdentifier = AppConfig.appleMerchantId;
+      }
+      await Stripe.instance.applySettings().timeout(
+        const Duration(seconds: 10),
+      );
+    } catch (e) {
+      debugPrint('Stripe failed to initialise: $e');
+    }
   }
 
   void _retry() => setState(() => _startup = _initFirebase());
@@ -109,11 +140,7 @@ class _StartupLoading extends StatelessWidget {
         Text(
           'Divine Aesthetics & Beauty',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontFamily: AppFonts.heading,
-            fontSize: 22,
-            fontWeight: FontWeight.w400,
-          ),
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
         ),
         SizedBox(height: 28),
         SizedBox(
@@ -155,11 +182,7 @@ class _StartupError extends StatelessWidget {
         const Text(
           'Couldn\'t start the app',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontFamily: AppFonts.heading,
-            fontSize: 20,
-            fontWeight: FontWeight.w400,
-          ),
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 10),
         Text(
@@ -276,10 +299,9 @@ class WelcomeScreen extends StatelessWidget {
                   const Text(
                     'Look Great,\nFeel Confident',
                     style: TextStyle(
-                      fontFamily: AppFonts.heading,
                       color: Colors.white,
                       fontSize: 38,
-                      fontWeight: FontWeight.w400,
+                      fontWeight: FontWeight.bold,
                       height: 1.15,
                       letterSpacing: -0.5,
                     ),
@@ -859,12 +881,24 @@ class _AuthScreenState extends State<AuthScreen> {
                               checkColor: Colors.white,
                             ),
                           ),
-                          const Expanded(
-                            child: Text(
-                              'I agree with terms & conditions',
-                              style: TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
+                          const Text(
+                            'I agree with the ',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => openPrivacyPolicy(context),
+                              child: const Text(
+                                'terms & privacy policy',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: Colors.white,
+                                ),
                               ),
                             ),
                           ),

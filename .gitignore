@@ -51,3 +51,7 @@ app.*.map.json
 .firebase/
 .runtimeconfig.json
 *.secret.local
+
+# Stripe build config (copy config/stripe.example.json → stripe.test.json / stripe.live.json)
+/config/*.json
+!/config/stripe.example.json

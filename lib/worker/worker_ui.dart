@@ -390,9 +390,8 @@ class WBackHeader extends StatelessWidget {
         child: Text(
           title,
           style: const TextStyle(
-            fontFamily: AppFonts.heading,
             fontSize: 22,
-            fontWeight: FontWeight.w400,
+            fontWeight: FontWeight.w600,
             color: WColors.text,
           ),
         ),

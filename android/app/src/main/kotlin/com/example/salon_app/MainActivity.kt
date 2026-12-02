@@ -1,5 +1,6 @@
 package com.example.salon_app
 
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity : FlutterActivity()
+// flutter_stripe's Payment Sheet needs a FragmentActivity.
+class MainActivity : FlutterFragmentActivity()

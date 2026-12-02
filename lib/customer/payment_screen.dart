@@ -2,37 +2,37 @@
 //
 // "Pay deposit" screen shown after tapping Book Now.
 //
-// Payments go through Stripe Checkout (Stripe's own secure, hosted page):
-//  1. The app asks the `createCheckoutSession` Cloud Function for a payment page.
-//     The function sets the amount (£10) on the server, so it can't be changed.
-//  2. The customer pays on Stripe's page — card, Apple Pay or Google Pay.
-//     Card details never touch this app.
-//  3. Stripe tells the `stripeWebhook` Cloud Function, which creates the
-//     booking in Firestore (`bookings/{ref}`) and marks `payments/{id}` as
-//     "paid" with its `bookingRef`. This screen listens to that payment doc
-//     and shows the booking as soon as it appears — but the booking exists
-//     either way, even if the customer closed the app mid-payment.
-//
-// The money goes into the salon's own Stripe account, which pays out to the
-// business bank account automatically. See functions/index.js.
+// Payments use Stripe's native Payment Sheet (flutter_stripe):
+//  1. The app asks the `createBookingPaymentIntent` Cloud Function for a
+//     PaymentIntent. The server sets the amount (£10 in pence) and currency
+//     (GBP), so they can't be changed from the app. No booking exists yet.
+//  2. The Payment Sheet takes the card / Apple Pay / Google Pay payment.
+//     Card details go straight to Stripe and never touch this app.
+//  3. The app asks `confirmBookingPayment` to check with Stripe that the
+//     payment really succeeded; only then does the server create the booking
+//     (`bookings/{ref}`, with paymentStatus 'paid', paymentIntentId,
+//     amountPaid and currency 'gbp').
+//  If the customer closes the sheet or it fails, `cancelBookingPayment`
+//  cancels the PaymentIntent — nothing is charged and no booking is made.
+//  If the app dies right after paying, Stripe's webhook still creates the
+//  booking. See functions/index.js.
 
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_stripe/flutter_stripe.dart';
 
 import 'salon_messages.dart' show MessageBadge;
+import '../config/app_config.dart';
 import '../theme/app_colors.dart';
 import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 import 'booking_store.dart';
 import 'profile/profile_store.dart';
-import '../theme/app_text.dart';
 
 /// Must match the region in functions/index.js.
 const String _functionsRegion = 'europe-west2';
@@ -57,7 +57,9 @@ class PaymentScreen extends StatefulWidget {
   State<PaymentScreen> createState() => _PaymentScreenState();
 }
 
-enum _Stage { ready, opening, waiting, finishing }
+/// ready → preparing (creating PaymentIntent) → paying (sheet open)
+///       → finishing (paid, server creating the booking)
+enum _Stage { ready, preparing, paying, finishing }
 
 class _PaymentScreenState extends State<PaymentScreen> {
   // Colours from the design
@@ -100,32 +102,32 @@ class _PaymentScreenState extends State<PaymentScreen> {
   final _functions = FirebaseFunctions.instanceFor(region: _functionsRegion);
 
   _Stage _stage = _Stage.ready;
+
+  /// payments/{id} for the attempt in progress (null when idle).
   String? _paymentId;
-  Uri? _checkoutUrl;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _paymentSub;
 
   @override
   void dispose() {
-    // Left the screen mid-payment (e.g. bottom nav): close the Stripe page so it
-    // can't be paid without a booking. If it was already paid, Stripe still has it.
-    if (_stage == _Stage.waiting && _paymentId != null) {
-      unawaited(
-        _functions
-            .httpsCallable('cancelCheckoutSession')
-            .call({'paymentId': _paymentId})
-            .then((_) {}, onError: (_) {}),
-      );
+    // Left the screen before paying: cancel the PaymentIntent so it can't be
+    // charged without a booking. (Once paid, the server owns the booking.)
+    final paymentId = _paymentId;
+    if (paymentId != null && _stage != _Stage.finishing) {
+      _cancelOnServer(paymentId);
     }
     _paymentSub?.cancel();
     _phoneCtrl.dispose();
     super.dispose();
   }
 
-  String get _depositLabel => '£${widget.deposit.toStringAsFixed(0)}';
+  /// Deposit in pence (Stripe's smallest GBP unit).
+  int get _depositPence => (widget.deposit * 100).round();
 
-  String _two(int n) => n.toString().padLeft(2, '0');
-  String get _isoDate =>
-      '${widget.date.year}-${_two(widget.date.month)}-${_two(widget.date.day)}';
+  String get _depositLabel => widget.deposit == widget.deposit.roundToDouble()
+      ? '£${widget.deposit.toStringAsFixed(0)}'
+      : '£${widget.deposit.toStringAsFixed(2)}';
+
+  String get _isoDate => Booking.dateKey(widget.date);
 
   void _showMessage(String text, {Color color = AppColors.danger}) {
     if (!mounted) return;
@@ -135,8 +137,16 @@ class _PaymentScreenState extends State<PaymentScreen> {
 
   // ───────────────────────── Payment ─────────────────────────
 
-  /// Step 1: create the Stripe Checkout page on the server and open it.
   Future<void> _startPayment() async {
+    if (_stage != _Stage.ready) return;
+    if (!AppConfig.paymentsEnabled) {
+      _showMessage(
+        AppConfig.paymentsSupportedOnThisDevice
+            ? 'Payments aren\'t set up in this build of the app yet.'
+            : 'Please use the Divine app on your phone to pay your deposit.',
+      );
+      return;
+    }
     if (!_phoneKey.currentState!.validate()) return;
     final phone = _phoneCtrl.text.trim();
     if (phone != CustomerProfile.instance.phone) {
@@ -145,10 +155,14 @@ class _PaymentScreenState extends State<PaymentScreen> {
       );
     }
 
-    setState(() => _stage = _Stage.opening);
+    setState(() => _stage = _Stage.preparing);
+
+    // Step 1: PaymentIntent from the server.
+    final String paymentId;
+    final String clientSecret;
     try {
       final result = await _functions
-          .httpsCallable('createCheckoutSession')
+          .httpsCallable('createBookingPaymentIntent')
           .call<Map<String, dynamic>>({
             'serviceName': widget.serviceName,
             'servicePrice': widget.servicePrice,
@@ -156,114 +170,169 @@ class _PaymentScreenState extends State<PaymentScreen> {
             'time': widget.time,
             'phone': phone,
             'customerName': CustomerProfile.instance.fullName,
+            'amount': _depositPence, // checked against the server's price
+            'currency': 'gbp',
           });
-      final paymentId = result.data['paymentId'] as String;
-      final url = Uri.parse(result.data['url'] as String);
-
-      _paymentId = paymentId;
-      _checkoutUrl = url;
-      _listenForResult(paymentId);
-      if (!mounted) return;
-      setState(() => _stage = _Stage.waiting);
-      await _openCheckout();
+      paymentId = result.data['paymentId'] as String;
+      clientSecret = result.data['clientSecret'] as String;
     } on FirebaseFunctionsException catch (e) {
-      setState(() => _stage = _Stage.ready);
-      _showMessage(
+      _backToReady(
         e.message ?? 'Could not start the payment. Please try again.',
       );
+      return;
     } catch (_) {
-      setState(() => _stage = _Stage.ready);
-      _showMessage(
+      _backToReady(
         'Could not start the payment. Check your connection and try again.',
       );
+      return;
     }
+    _paymentId = paymentId;
+
+    // Step 2: Payment Sheet.
+    try {
+      await Stripe.instance.initPaymentSheet(
+        paymentSheetParameters: _sheetParams(clientSecret),
+      );
+      if (!mounted) return;
+      setState(() => _stage = _Stage.paying);
+      await Stripe.instance.presentPaymentSheet();
+    } on StripeException catch (e) {
+      _abandonAttempt(
+        e.error.code == FailureCode.Canceled
+            ? 'Payment cancelled. No money was taken.'
+            : (e.error.localizedMessage ??
+                  'The payment didn\'t go through. No money was taken.'),
+        color: e.error.code == FailureCode.Canceled
+            ? AppColors.muted
+            : AppColors.danger,
+      );
+      return;
+    } catch (_) {
+      _abandonAttempt('The payment didn\'t go through. No money was taken.');
+      return;
+    }
+
+    // Step 3: paid → the server checks with Stripe and creates the booking.
+    if (!mounted) return;
+    setState(() => _stage = _Stage.finishing);
+    _listenForBooking(paymentId); // backup: the webhook may finish first
+    await _confirmOnServer(paymentId);
   }
 
-  Future<void> _openCheckout() async {
-    final url = _checkoutUrl;
-    if (url == null) return;
-    final opened = await launchUrl(
-      url,
-      mode: kIsWeb ? LaunchMode.platformDefault : LaunchMode.inAppBrowserView,
-      webOnlyWindowName: '_blank',
+  SetupPaymentSheetParameters _sheetParams(String clientSecret) {
+    final profile = CustomerProfile.instance;
+    return SetupPaymentSheetParameters(
+      paymentIntentClientSecret: clientSecret,
+      merchantDisplayName: AppConfig.merchantDisplayName,
+      billingDetails: BillingDetails(
+        name: profile.fullName.trim().isEmpty ? null : profile.fullName.trim(),
+        email: profile.email.trim().isEmpty ? null : profile.email.trim(),
+        phone: _phoneCtrl.text.trim(),
+      ),
+      applePay: AppConfig.appleMerchantId.isEmpty
+          ? null
+          : const PaymentSheetApplePay(merchantCountryCode: 'GB'),
+      googlePay: PaymentSheetGooglePay(
+        merchantCountryCode: 'GB',
+        currencyCode: 'GBP',
+        testEnv: AppConfig.isStripeTestMode,
+      ),
+      appearance: const PaymentSheetAppearance(
+        colors: PaymentSheetAppearanceColors(primary: AppColors.accent),
+      ),
     );
-    if (!opened) _showMessage('Could not open the payment page.');
   }
 
-  /// Step 2: wait for Stripe's webhook to mark payments/{id} as paid.
-  void _listenForResult(String paymentId) {
+  /// Ask the server to verify the payment with Stripe and create the booking.
+  Future<void> _confirmOnServer(String paymentId) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final result = await _functions
+            .httpsCallable('confirmBookingPayment')
+            .call<Map<String, dynamic>>({'paymentId': paymentId});
+        final ref = result.data['bookingRef'] as String?;
+        if (ref != null) {
+          await _onBooked(ref);
+          return;
+        }
+        // e.g. "processing": keep listening; the webhook will finish it.
+        break;
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'internal' || e.code == 'not-found') {
+          _paymentSub?.cancel();
+          _paymentId = null;
+          if (!mounted) return;
+          setState(() => _stage = _Stage.ready);
+          _showMessage(
+            e.message ?? 'Something went wrong. Please contact the salon.',
+          );
+          return;
+        }
+        await Future<void>.delayed(Duration(seconds: 1 + attempt));
+      } catch (_) {
+        await Future<void>.delayed(Duration(seconds: 1 + attempt));
+      }
+    }
+    // Paid, but we couldn't confirm right now. The payments listener (and the
+    // webhook behind it) will still finish — give it a little time.
+    await Future<void>.delayed(const Duration(seconds: 15));
+    if (!mounted || _stage != _Stage.finishing) return;
+    _paymentSub?.cancel();
+    _paymentId = null;
+    _showMessage(
+      'Payment received! Your booking will appear in My bookings shortly.',
+      color: _blue,
+    );
+    Navigator.popUntil(context, isCustomerRoot);
+  }
+
+  /// Backup: Stripe's webhook marks payments/{id} as paid with its bookingRef.
+  void _listenForBooking(String paymentId) {
     _paymentSub?.cancel();
     _paymentSub = FirebaseFirestore.instance
         .collection('payments')
         .doc(paymentId)
         .snapshots()
-        .listen(
-          (snap) {
-            final data = snap.data();
-            if (data == null) return;
-            switch (data['status']) {
-              case 'paid':
-                final ref = data['bookingRef'] as String?;
-                if (ref != null) _onPaid(ref);
-              case 'expired':
-                _resetAfterFailure(
-                  'The payment page expired. No money was taken — please try again.',
-                );
-            }
-          },
-          onError: (_) =>
-              _showMessage('Lost connection while waiting for the payment.'),
-        );
+        .listen((snap) {
+          final ref = snap.data()?['bookingRef'] as String?;
+          if (ref != null) _onBooked(ref);
+        }, onError: (_) {});
   }
 
-  /// Customer tapped "Cancel": close the Stripe page on the server so it
-  /// can't be paid later without a booking.
-  Future<void> _cancelPayment() async {
+  /// Sheet closed / failed: cancel the PaymentIntent and go back to the form.
+  void _abandonAttempt(String message, {Color color = AppColors.danger}) {
     final paymentId = _paymentId;
-    if (paymentId == null) return;
-    try {
-      final result = await _functions
-          .httpsCallable('cancelCheckoutSession')
-          .call<Map<String, dynamic>>({'paymentId': paymentId});
-      if (result.data['status'] == 'paid') {
-        // Already paid — the listener will confirm the booking any moment.
-        _showMessage(
-          'Your payment already went through — confirming your booking…',
-          color: _blue,
-        );
-        return;
-      }
-      _resetAfterFailure(
-        'Payment cancelled. No money was taken.',
-        color: AppColors.muted,
-      );
-    } catch (_) {
-      _showMessage(
-        'Could not cancel right now. If you didn\'t pay, the page expires in 30 minutes.',
-      );
-    }
+    _paymentId = null;
+    if (paymentId != null) _cancelOnServer(paymentId);
+    _backToReady(message, color: color);
   }
 
-  void _resetAfterFailure(String message, {Color color = AppColors.danger}) {
-    _paymentSub?.cancel();
-    _paymentSub = null;
-    _paymentId = null;
-    _checkoutUrl = null;
+  /// Fire-and-forget cancel. If it fails, cleanupAbandonedPayments (hourly)
+  /// cancels the PaymentIntent instead. If the customer had in fact paid, the
+  /// server creates the booking rather than cancelling.
+  void _cancelOnServer(String paymentId) {
+    unawaited(
+      _functions
+          .httpsCallable('cancelBookingPayment')
+          .call<Map<String, dynamic>>({'paymentId': paymentId})
+          .then((_) {}, onError: (_) {}),
+    );
+  }
+
+  void _backToReady(String message, {Color color = AppColors.danger}) {
     if (!mounted) return;
     setState(() => _stage = _Stage.ready);
     _showMessage(message, color: color);
   }
 
-  /// Step 3: the server created the booking → show it.
-  Future<void> _onPaid(String bookingRef) async {
-    if (_stage == _Stage.finishing || !mounted) return;
+  /// The server created the booking → show it.
+  bool _shown = false;
+  Future<void> _onBooked(String bookingRef) async {
+    if (_shown || !mounted) return;
+    _shown = true;
     await _paymentSub?.cancel();
     _paymentSub = null;
-    setState(() => _stage = _Stage.finishing);
-
-    if (!kIsWeb) {
-      closeInAppWebView().catchError((_) {});
-    }
+    _paymentId = null;
 
     Booking? booking = BookingStore.instance.find(bookingRef);
     for (var attempt = 0; booking == null && attempt < 3; attempt++) {
@@ -276,7 +345,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
     if (!mounted) return;
 
     if (booking == null) {
-      // Paid, but couldn't load it right now — it's safe in Firestore.
+      // Paid and booked, but couldn't load it right now — it's safe in Firestore.
       _showMessage(
         'Payment received! Your booking $bookingRef will appear in My bookings shortly.',
         color: _blue,
@@ -306,10 +375,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Widget build(BuildContext context) {
     final busy = _stage != _Stage.ready;
     return PopScope(
+      // No leaving while the sheet is open or the booking is being created.
       canPop: !busy,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _stage == _Stage.waiting) _cancelPayment();
-      },
       child: Scaffold(
         backgroundColor: _bg,
         bottomNavigationBar: _buildBottomNav(),
@@ -322,9 +389,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
               const Text(
                 'Pay your deposit',
                 style: TextStyle(
-                  fontFamily: AppFonts.heading,
                   fontSize: 28,
-                  fontWeight: FontWeight.w400,
+                  fontWeight: FontWeight.w700,
                   color: _text,
                   height: 1.15,
                 ),
@@ -341,8 +407,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
               const SizedBox(height: 22),
               _buildHowYouPay(),
               const SizedBox(height: 22),
-              if (_stage == _Stage.waiting || _stage == _Stage.finishing)
-                _buildWaitingPanel()
+              if (_stage == _Stage.finishing)
+                _buildFinishingPanel()
               else
                 _buildPayButton(),
               const SizedBox(height: 10),
@@ -562,7 +628,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                     ),
                     SizedBox(height: 3),
                     Text(
-                      'You\'ll enter your details on Stripe\'s secure page. '
+                      'You\'ll pay in Stripe\'s secure payment sheet. '
                       'The salon never sees or stores your card number.',
                       style: TextStyle(
                         fontSize: 12.5,
@@ -581,7 +647,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   }
 
   Widget _buildPayButton() {
-    final opening = _stage == _Stage.opening;
+    final opening = _stage == _Stage.preparing || _stage == _Stage.paying;
     return SizedBox(
       height: 54,
       child: FilledButton(
@@ -620,70 +686,34 @@ class _PaymentScreenState extends State<PaymentScreen> {
     );
   }
 
-  // Shown while the customer is on Stripe's page
-  Widget _buildWaitingPanel() {
-    final finishing = _stage == _Stage.finishing;
+  // Shown after the Payment Sheet succeeds, while the server creates the booking
+  Widget _buildFinishingPanel() {
     return _whiteBox(
       borderColor: _blue,
       padding: const EdgeInsets.all(16),
-      child: Column(
+      child: const Column(
         children: [
-          const SizedBox(
+          SizedBox(
             width: 26,
             height: 26,
             child: CircularProgressIndicator(strokeWidth: 2.6, color: _blue),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Text(
-            finishing
-                ? 'Payment received — confirming your booking…'
-                : 'Waiting for your payment…',
+            'Payment received — confirming your booking…',
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w600,
               color: _text,
             ),
           ),
-          if (!finishing) ...[
-            const SizedBox(height: 4),
-            const Text(
-              'Finish paying on the Stripe page. This screen updates by itself once it\'s done.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: _muted, height: 1.35),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _cancelPayment,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: _text,
-                      side: const BorderSide(color: _border),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: _openCheckout,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _blue,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const Text('Reopen page'),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          SizedBox(height: 4),
+          Text(
+            'This only takes a moment. Please keep the app open.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: _muted, height: 1.35),
+          ),
         ],
       ),
     );

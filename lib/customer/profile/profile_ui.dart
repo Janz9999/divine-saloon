@@ -25,7 +25,7 @@ class PColors {
   static const border = AppColors.border;
 }
 
-/// Profile headings — same as the app-wide heading style (Playfair Display).
+/// Profile headings — same as the app-wide heading style (bold Inter).
 TextStyle serif(double size, {Color color = PColors.text}) =>
     heading(size, color: color);
 

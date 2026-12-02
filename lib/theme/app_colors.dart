@@ -62,8 +62,7 @@ ThemeData buildAppTheme() {
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    fontFamily:
-        AppFonts.body, // Inter everywhere; headings use AppFonts.heading
+    fontFamily: AppFonts.body, // Inter everywhere (see app_text.dart)
     scaffoldBackgroundColor: AppColors.bg,
     canvasColor: AppColors.bg,
     dividerColor: AppColors.border,

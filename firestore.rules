@@ -34,7 +34,8 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Bookings. Created ONLY by the stripeWebhook function after payment.
+    // Bookings. Created ONLY by Cloud Functions (confirmBookingPayment /
+    // stripeWebhook) after Stripe confirms the deposit was paid.
     match /bookings/{ref} {
       allow read: if isStaff()
                   || (signedIn() && resource.data.customerUid == request.auth.uid);

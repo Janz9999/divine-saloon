@@ -6,7 +6,6 @@ import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 import 'gallery_store.dart';
-import '../theme/app_text.dart';
 
 class SalonDetailScreen extends StatefulWidget {
   const SalonDetailScreen({super.key});
@@ -83,9 +82,8 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
                           const Text(
                             'Divine Aesthetics & Beauty',
                             style: TextStyle(
-                              fontFamily: AppFonts.heading,
                               fontSize: 22,
-                              fontWeight: FontWeight.w400,
+                              fontWeight: FontWeight.bold,
                               color: Colors.black,
                             ),
                           ),

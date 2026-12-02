@@ -41,6 +41,7 @@ dependencies:
   cloud_firestore: ^7.2.0
   cloud_functions: ^7.1.0
   firebase_storage: ^14.1.0
+  flutter_stripe: ^15.0.0
 
 dev_dependencies:
   flutter_test:
@@ -68,8 +69,8 @@ flutter:
   assets:
     - lib/assets/images/
 
-  # App fonts (bundled, so they work offline and look the same on iOS & Android).
-  # Inter = all body / UI text. Playfair Display = headings.
+  # App font (bundled, so it works offline and looks the same on iOS & Android).
+  # Inter is used for all text, headings included.
   # See lib/theme/app_text.dart.
   fonts:
     - family: Inter
@@ -80,15 +81,6 @@ flutter:
         - asset: assets/fonts/Inter-SemiBold.ttf
           weight: 600
         - asset: assets/fonts/Inter-Bold.ttf
-          weight: 700
-    - family: Playfair Display
-      fonts:
-        - asset: assets/fonts/PlayfairDisplay-Regular.ttf
-        - asset: assets/fonts/PlayfairDisplay-Medium.ttf
-          weight: 500
-        - asset: assets/fonts/PlayfairDisplay-SemiBold.ttf
-          weight: 600
-        - asset: assets/fonts/PlayfairDisplay-Bold.ttf
           weight: 700
 
   # To add assets to your application, add an assets section, like this:
@@ -125,7 +117,7 @@ flutter:
 # App icons — regenerate after changing the image with:
 #   dart run flutter_launcher_icons
 flutter_launcher_icons:
-  image_path: "images/logo_emblem.png" # emblem only, cropped from images/logo.png
+  image_path: "images/logo2.png" # from lib/assets/images/logo2.JPG (500px original, upscaled to 1024)
   android: true
   ios: true
   remove_alpha_ios: true # the App Store rejects iOS icons with transparency

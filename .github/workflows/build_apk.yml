@@ -53,8 +53,14 @@ jobs:
       - name: Run tests
         run: flutter test
 
+      # Stripe publishable key (pk_test_… or pk_live_…) from
+      # Settings → Secrets and variables → Actions → Variables. Not a secret,
+      # but kept out of the code so test and live builds stay separate.
       - name: Build release APK
-        run: flutter build apk --release
+        run: >
+          flutter build apk --release
+          --dart-define=STRIPE_PUBLISHABLE_KEY=${{ vars.STRIPE_PUBLISHABLE_KEY }}
+          --dart-define=STRIPE_MERCHANT_ID=${{ vars.STRIPE_MERCHANT_ID }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

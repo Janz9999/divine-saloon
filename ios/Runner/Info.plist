@@ -6,6 +6,10 @@
 	<array>
 		<string>tel</string>
 		<string>sms</string>
+		<string>https</string>
+		<string>http</string>
+		<string>maps</string>
+		<string>comgooglemaps</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose a profile photo from your library.</string>

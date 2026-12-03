@@ -11,9 +11,9 @@ import '../theme/app_colors.dart';
 import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 
-import 'package:url_launcher/url_launcher.dart';
 
 import 'booking_store.dart';
+import 'salon_contact.dart';
 import 'salon_messages.dart';
 
 // Colours from the design
@@ -55,20 +55,9 @@ String _money(num v) => v == v.roundToDouble()
     ? '£${v.toStringAsFixed(0)}'
     : '£${v.toStringAsFixed(2)}';
 
-/// Opens Google Maps with directions to the salon.
-Future<void> openSalonDirections(BuildContext context) async {
-  final dest = Uri.encodeComponent(
-    '${Booking.salonName}, ${Booking.salonAddress}',
-  );
-  final uri = Uri.parse(
-    'https://www.google.com/maps/dir/?api=1&destination=$dest',
-  );
-  final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-  if (!ok && context.mounted) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Could not open maps')));
-  }
-}
+/// Directions to the salon in the phone's maps app (see SalonContact).
+Future<void> openSalonDirections(BuildContext context) =>
+    SalonContact.openDirections(context);
 
 /// Opens the Activity screen from any bottom bar.
 void openActivity(BuildContext context) {

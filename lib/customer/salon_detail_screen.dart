@@ -6,6 +6,7 @@ import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 import 'gallery_store.dart';
+import 'salon_contact.dart';
 
 class SalonDetailScreen extends StatefulWidget {
   const SalonDetailScreen({super.key});
@@ -147,13 +148,27 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceAround,
                             children: [
-                              _buildActionButton(Icons.language, 'Website'),
-                              _buildActionButton(Icons.phone_outlined, 'Call'),
+                              _buildActionButton(
+                                Icons.language,
+                                'Website',
+                                (_) => SalonContact.openWebsite(context),
+                              ),
+                              _buildActionButton(
+                                Icons.phone_outlined,
+                                'Call',
+                                (_) => SalonContact.call(context),
+                              ),
                               _buildActionButton(
                                 Icons.location_on_outlined,
                                 'Direction',
+                                (_) => SalonContact.openDirections(context),
                               ),
-                              _buildActionButton(Icons.share_outlined, 'Share'),
+                              _buildActionButton(
+                                Icons.share_outlined,
+                                'Share',
+                                (origin) =>
+                                    SalonContact.share(context, origin: origin),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 28),
@@ -408,7 +423,35 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
     );
   }
 
-  Widget _buildActionButton(IconData icon, String label) {
+  /// [onTap] gets the button's on-screen rectangle (used to anchor the iPad
+  /// share popover).
+  Widget _buildActionButton(
+    IconData icon,
+    String label,
+    void Function(Rect? origin) onTap,
+  ) {
+    return Builder(
+      builder: (btnContext) => Semantics(
+        button: true,
+        label: label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            onTap(
+              box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: _actionButtonBody(icon, label),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _actionButtonBody(IconData icon, String label) {
     return Column(
       children: [
         Container(

@@ -9,7 +9,7 @@ import '../customer_nav.dart';
 
 import '../activity_screen.dart';
 import '../customer_home_screen.dart';
-import '../salon_detail_screen.dart';
+import '../salon_messages.dart' show MessageBadge;
 import 'profile_screen.dart';
 import 'profile_store.dart';
 import '../../theme/app_text.dart';
@@ -536,21 +536,15 @@ class ProfileAvatar extends StatelessWidget {
   }
 }
 
-enum NavTab { home, bookings, explore, profile }
+enum NavTab { home, bookings, profile }
 
-/// Bottom bar for the profile area: Home · Bookings · Explore · Profile.
+/// Bottom bar for the profile area — the same search · home · bookmark ·
+/// profile bar as the rest of the customer screens, with Profile active.
 class ProfileBottomNav extends StatelessWidget {
   final NavTab active;
   const ProfileBottomNav({super.key, this.active = NavTab.profile});
 
-  void _go(BuildContext context, NavTab tab) {
-    if (tab == active) return;
-    final Widget screen = switch (tab) {
-      NavTab.home => const CustomerHomeScreen(),
-      NavTab.bookings => const ActivityScreen(),
-      NavTab.explore => const SalonDetailScreen(),
-      NavTab.profile => const ProfileScreen(),
-    };
+  void _open(BuildContext context, Widget screen) {
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => screen),
@@ -560,59 +554,59 @@ class ProfileBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget item(NavTab tab, IconData icon, String label) {
-      final on = tab == active;
-      return Expanded(
-        child: InkWell(
-          onTap: () => _go(context, tab),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: on ? PColors.beige : Colors.transparent,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Icon(
-                  icon,
-                  size: 24,
-                  color: on ? PColors.brown : PColors.muted,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: on ? PColors.brown : PColors.muted,
-                  fontWeight: on ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: PColors.border)),
-      ),
+      color: Colors.white,
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 66,
+          height: 56,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              item(NavTab.home, Icons.home_outlined, 'Home'),
-              item(NavTab.bookings, Icons.event_available_outlined, 'Bookings'),
-              item(NavTab.explore, Icons.explore_outlined, 'Explore'),
-              item(NavTab.profile, Icons.person_outline, 'Profile'),
+              IconButton(
+                icon: const Icon(Icons.search, color: AppColors.muted),
+                onPressed: () => goCustomerExplore(context),
+              ),
+              IconButton(
+                icon: Icon(
+                  Icons.home_outlined,
+                  color: active == NavTab.home ? Colors.black : AppColors.muted,
+                ),
+                onPressed: () => active == NavTab.home
+                    ? null
+                    : _open(context, const CustomerHomeScreen()),
+              ),
+              IconButton(
+                icon: MessageBadge(
+                  child: Icon(
+                    active == NavTab.bookings
+                        ? Icons.bookmark
+                        : Icons.bookmark_border,
+                    color: active == NavTab.bookings
+                        ? Colors.black
+                        : AppColors.muted,
+                  ),
+                ),
+                onPressed: () => active == NavTab.bookings
+                    ? null
+                    : _open(context, const ActivityScreen()),
+              ),
+              IconButton(
+                icon: Icon(
+                  active == NavTab.profile
+                      ? Icons.account_circle
+                      : Icons.account_circle_outlined,
+                  color: active == NavTab.profile
+                      ? Colors.black
+                      : AppColors.muted,
+                ),
+                // On a profile sub-page, go back to the main profile page.
+                onPressed: () =>
+                    context.findAncestorWidgetOfExactType<ProfileScreen>() ==
+                        null
+                    ? _open(context, const ProfileScreen())
+                    : null,
+              ),
             ],
           ),
         ),

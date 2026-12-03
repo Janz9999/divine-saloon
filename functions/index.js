@@ -118,6 +118,13 @@ exports.createBookingPaymentIntent = onCall(
     const uid = request.auth.uid;
     const data = request.data || {};
 
+    // Email/password customers must have verified their email (the app
+    // enforces this too; this stops anyone bypassing the app).
+    const token = request.auth.token;
+    if (token.firebase?.sign_in_provider === "password" && token.email_verified !== true) {
+      throw new HttpsError("permission-denied", "Please verify your email address before booking.");
+    }
+
     const serviceName = requireString(data, "serviceName", 120);
     const date = requireString(data, "date", 10); // YYYY-MM-DD
     const time = requireString(data, "time", 5); // HH:MM

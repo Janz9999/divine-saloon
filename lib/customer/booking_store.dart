@@ -287,6 +287,15 @@ class SalonMessage {
   );
 }
 
+/// Alert kinds a worker may read — keep in sync with firestore.rules.
+const List<String> workerAlertKinds = [
+  'accepted',
+  'cancelled',
+  'rescheduled',
+  'team',
+  'inventory',
+];
+
 // ───────────────────────── Store ─────────────────────────
 
 class BookingStore {
@@ -393,8 +402,13 @@ class BookingStore {
     );
 
     if (staff) {
+      // Workers may only read these alert kinds (see firestore.rules →
+      // workerAlertKinds); payment / request alerts are manager-only.
+      final Query<Map<String, dynamic>> alerts = role == 'manager'
+          ? _activityCol
+          : _activityCol.where('kind', whereIn: workerAlertKinds);
       _subs.add(
-        _activityCol
+        alerts
             .orderBy('at', descending: true)
             .limit(200)
             .snapshots()

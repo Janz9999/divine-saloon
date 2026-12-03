@@ -2,13 +2,26 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ── Helpers ──
+    // ── Who is asking ──
+    // Roles live in users/{uid}.role and can only be set by an admin (a user
+    // can never create themselves as staff or change their own role — see
+    // /users below). Anything not matched in this file is denied.
     function signedIn() { return request.auth != null; }
     function role() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
     }
     function isManager() { return signedIn() && role() == 'manager'; }
+    function isWorker()  { return signedIn() && role() == 'worker'; }
     function isStaff()   { return signedIn() && role() in ['manager', 'worker']; }
+
+    // Email/password accounts must have verified their email. Staff accounts
+    // are created by the salon and other providers (Google/Apple) verify the
+    // email themselves, so they pass.
+    function emailVerified() {
+      return request.auth.token.email_verified == true
+          || request.auth.token.firebase.sign_in_provider != 'password';
+    }
+
     function onlyChanges(fields) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
@@ -17,63 +30,91 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/bookings/$(ref)).data.customerUid == request.auth.uid;
     }
 
-    // User profiles. People can create their own, but only as a customer,
-    // and can never change their own role.
+    // Alerts a worker may see / write. Payment and new-request alerts (which
+    // show money) are manager-only.
+    function workerAlertKinds() {
+      return ['accepted', 'cancelled', 'rescheduled', 'team', 'inventory'];
+    }
+
+    // ── User profiles ──
+    // Everyone reads and writes ONLY their own profile; nobody can list users.
+    // Self-sign-up is always a customer, and nobody can change their own role.
     match /users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create: if signedIn() && request.auth.uid == uid
                     && request.resource.data.role == 'customer';
       allow update: if signedIn() && request.auth.uid == uid
                     && request.resource.data.role == resource.data.role;
+      allow delete: if false; // account deletion goes through the deleteAccount function
     }
 
-    // Deposit payments. Only the Cloud Functions (admin access) write these,
-    // so nobody can mark their own payment as "paid".
+    // ── Deposit payments ──
+    // Written only by Cloud Functions; a customer can read their own.
     match /payments/{paymentId} {
       allow read: if signedIn() && resource.data.uid == request.auth.uid;
       allow write: if false;
     }
 
-    // Bookings. Created ONLY by Cloud Functions (confirmBookingPayment /
-    // stripeWebhook) after Stripe confirms the deposit was paid.
+    // ── Bookings ──
+    // Created ONLY by Cloud Functions (confirmBookingPayment / stripeWebhook)
+    // after Stripe confirms the deposit. Customers see only their own;
+    // staff see all (they need them to run the diary).
     match /bookings/{ref} {
       allow read: if isStaff()
                   || (signedIn() && resource.data.customerUid == request.auth.uid);
       allow create, delete: if false;
       allow update: if
           // Manager: accept / decline / cancel.
-          (isManager() && onlyChanges(['status']))
-          // Worker: mark as done.
-          || (isStaff() && onlyChanges(['doneAt', 'doneBy', 'doneNotes']))
-          // Customer: cancel their own booking, or move its date / time.
-          || (signedIn() && resource.data.customerUid == request.auth.uid
+          (isManager() && onlyChanges(['status'])
+              && request.resource.data.status in ['pending', 'confirmed', 'declined', 'cancelled'])
+          // Staff: mark a confirmed booking as done.
+          || (isStaff() && onlyChanges(['doneAt', 'doneBy', 'doneNotes'])
+              && resource.data.status == 'confirmed')
+          // Customer: cancel or move their OWN booking while it's still active.
+          || (signedIn() && emailVerified()
+              && resource.data.customerUid == request.auth.uid
+              && resource.data.status in ['pending', 'confirmed']
+              && resource.data.get('doneAt', null) == null
               && onlyChanges(['status', 'date', 'time'])
-              && request.resource.data.status in [resource.data.status, 'cancelled']);
+              && request.resource.data.status in [resource.data.status, 'cancelled']
+              && request.resource.data.date is string
+              && request.resource.data.time is string);
     }
 
-    // Manager's Alerts feed.
+    // ── Manager's Alerts feed ──
     match /activity/{id} {
-      allow read: if isStaff();
-      // Staff log anything; customers only about their own bookings.
-      allow create: if isStaff()
-                    || (request.resource.data.bookingRef is string
+      allow read: if isManager()
+                  || (isWorker() && resource.data.kind in workerAlertKinds());
+      allow create: if isManager()
+                    // Workers: "done" and "message sent" notes only.
+                    || (isWorker() && request.resource.data.kind in ['completed', 'message'])
+                    // Customers: only about their own bookings, and only these fields.
+                    || (signedIn() && emailVerified()
+                        && request.resource.data.bookingRef is string
                         && ownsBooking(request.resource.data.bookingRef)
-                        && request.resource.data.kind in ['cancelled', 'rescheduled']);
-      allow update: if isStaff() && onlyChanges(['read']);
+                        && request.resource.data.kind in ['cancelled', 'rescheduled']
+                        && request.resource.data.keys().hasOnly(
+                             ['kind', 'title', 'subtitle', 'at', 'bookingRef', 'read'])
+                        && request.resource.data.read == false
+                        && request.resource.data.subtitle is string
+                        && request.resource.data.subtitle.size() < 300);
+      allow update: if isManager() && onlyChanges(['read']);
       allow delete: if false;
     }
 
-    // Salon → customer messages.
+    // ── Salon → customer messages ──
     match /messages/{id} {
       allow read: if isStaff()
                   || (signedIn() && resource.data.customerUid == request.auth.uid);
-      allow create: if isStaff();
+      allow create: if isStaff()
+                    && request.resource.data.customerUid is string
+                    && request.resource.data.bookingRef is string;
       allow update: if signedIn() && resource.data.customerUid == request.auth.uid
                     && onlyChanges(['readByCustomer']);
       allow delete: if false;
     }
 
-    // Salon photo gallery: everyone signed in can look; only the manager posts.
+    // ── Salon photo gallery: everyone signed in can look; only the manager posts ──
     match /gallery/{id} {
       allow read: if signedIn();
       allow create, update: if isManager()
@@ -82,12 +123,13 @@ service cloud.firestore {
       allow delete: if isManager();
     }
 
-    // Manager-only: calendar events, expenses, one-off flags (e.g. gallery seeded).
+    // ── Manager-only business data: calendar, expenses (used for profit /
+    //    sales figures), internal flags. Workers and customers: no access. ──
     match /events/{id}   { allow read, write: if isManager(); }
     match /expenses/{id} { allow read, write: if isManager(); }
     match /meta/{id}     { allow read, write: if isManager(); }
 
-    // Booking-number counter: server only.
+    // ── Booking-number counter: server only ──
     match /counters/{id} {
       allow read, write: if false;
     }

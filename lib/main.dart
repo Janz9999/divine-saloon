@@ -7,17 +7,15 @@ import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_stripe/flutter_stripe.dart';
 
+import 'auth/auth_routing.dart';
+import 'auth/verify_email_screen.dart';
 import 'config/app_config.dart';
 import 'firebase_options.dart';
 
-import 'customer/salon_detail_screen.dart'; // Customer Page එක Import කිරීම
 import 'customer/booking_store.dart';
 import 'customer/profile/settings_screen.dart' show openPrivacyPolicy;
 import 'data/session.dart';
-import 'customer/customer_nav.dart';
 import 'theme/app_colors.dart';
-import 'manager/manager_shell.dart';
-import 'worker/worker_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -39,9 +37,11 @@ class AppBootstrap extends StatefulWidget {
 }
 
 class _AppBootstrapState extends State<AppBootstrap> {
-  late Future<void> _startup = _initFirebase();
+  late Future<bool> _startup = _initFirebase();
 
-  static Future<void> _initFirebase() async {
+  /// Starts Firebase; returns true if the app should open on the
+  /// "Verify your email" screen (signed-in customer, email not verified).
+  static Future<bool> _initFirebase() async {
     // On "Try again" (or a hot restart) Firebase may already be running.
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp(
@@ -51,6 +51,28 @@ class _AppBootstrapState extends State<AppBootstrap> {
     Session.instance.start(); // follows sign-in + the user's Firestore profile
     BookingStore.instance.start(); // syncs bookings with Firestore
     await _initStripe();
+    return _needsEmailVerificationAtStartup();
+  }
+
+  /// A customer who signed up but closed the app before verifying is still
+  /// signed in — send them straight back to "Verify your email". Any error
+  /// (e.g. offline) falls back to the Welcome screen; login checks again.
+  static Future<bool> _needsEmailVerificationAtStartup() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || user.emailVerified || !usesPasswordSignIn(user)) {
+      return false;
+    }
+    try {
+      await user.reload().timeout(const Duration(seconds: 8));
+      final fresh = FirebaseAuth.instance.currentUser;
+      if (fresh == null) return false;
+      final role = await fetchRole(fresh.uid)
+          .timeout(const Duration(seconds: 8));
+      return mustVerifyEmail(fresh, role);
+    } catch (e) {
+      debugPrint('Startup email-verification check skipped: $e');
+      return false;
+    }
   }
 
   /// Payments are optional at startup: if Stripe can't be set up, the app
@@ -85,7 +107,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<void>(
+    return FutureBuilder<bool>(
       future: _startup,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
@@ -97,7 +119,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
             child: _StartupError(error: snapshot.error!, onRetry: _retry),
           );
         }
-        return const SalonApp();
+        return SalonApp(startOnVerifyEmail: snapshot.data ?? false);
       },
     );
   }
@@ -210,7 +232,10 @@ class _StartupError extends StatelessWidget {
 }
 
 class SalonApp extends StatelessWidget {
-  const SalonApp({super.key});
+  /// Open on "Verify your email" instead of Welcome (see AppBootstrap).
+  final bool startOnVerifyEmail;
+
+  const SalonApp({super.key, this.startOnVerifyEmail = false});
 
   @override
   Widget build(BuildContext context) {
@@ -244,7 +269,9 @@ class SalonApp extends StatelessWidget {
           ),
         );
       },
-      home: const WelcomeScreen(),
+      home: startOnVerifyEmail
+          ? const VerifyEmailScreen()
+          : const WelcomeScreen(),
     );
   }
 }
@@ -385,14 +412,17 @@ class WelcomeScreen extends StatelessWidget {
 // 2. LOGIN / SIGN UP SCREEN WITH MULTI-ROLE ROUTING
 // =========================================================
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+  /// Open on the sign-up form instead of login.
+  final bool startWithSignUp;
+
+  const AuthScreen({super.key, this.startWithSignUp = false});
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  bool isLogin = true;
+  late bool isLogin = !widget.startWithSignUp;
   bool obscurePassword = true;
   bool agreeToTerms = false;
 
@@ -519,6 +549,14 @@ class _AuthScreenState extends State<AuthScreen> {
       final role = userDoc.data()?['role'] as String?;
       if (!mounted) return;
 
+      // Customers must verify their email first (staff are exempt).
+      if (mustVerifyEmail(credential.user, role)) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute<void>(builder: (_) => const VerifyEmailScreen()),
+        );
+        return;
+      }
       await _navigateForRole(role);
     } on FirebaseAuthException catch (e) {
       _showError(_authErrorMessage(e));
@@ -532,35 +570,19 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  // Role-based Navigation (shared by login and sign-up)
+  // Role-based navigation after login (see auth/auth_routing.dart)
   Future<void> _navigateForRole(String? role) async {
     if (!mounted) return;
-    switch (role) {
-      case 'customer':
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            settings: const RouteSettings(name: customerRootRoute),
-            builder: (context) => const SalonDetailScreen(),
-          ),
-        );
-      case 'manager':
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => const ManagerShell()),
-        );
-      case 'worker':
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => const WorkerShell()),
-        );
-      default:
-        await FirebaseAuth.instance.signOut();
-        _showError(
-          'Your account has no valid role assigned. Please contact the salon.',
-          color: Colors.orange,
-        );
+    final home = homeRouteForRole(role);
+    if (home != null) {
+      Navigator.push(context, home);
+      return;
     }
+    await FirebaseAuth.instance.signOut();
+    _showError(
+      'Your account has no valid role assigned. Please contact the salon.',
+      color: Colors.orange,
+    );
   }
 
   // Sign-up Logic: new accounts are always created as customers
@@ -611,7 +633,23 @@ class _AuthScreenState extends State<AuthScreen> {
       }
 
       await newUser.updateDisplayName(name);
-      await _navigateForRole('customer');
+
+      // Email the verification link. If sending fails, the Verify screen
+      // lets them resend, so sign-up itself still succeeds.
+      var sent = false;
+      try {
+        await newUser.sendEmailVerification();
+        sent = true;
+      } catch (e) {
+        debugPrint('Could not send verification email: $e');
+      }
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => VerifyEmailScreen(emailJustSent: sent),
+        ),
+      );
     } on FirebaseAuthException catch (e) {
       _showError(_authErrorMessage(e));
     } on FirebaseException catch (e) {

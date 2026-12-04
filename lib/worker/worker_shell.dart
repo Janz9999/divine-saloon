@@ -3,9 +3,11 @@
 // Worker home: Home · Calendar · Alerts · Profile, with the bottom bar.
 // Opened from the login screen when signing in as a worker.
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../customer/booking_store.dart';
+import '../data/session.dart';
 import '../manager/manager_calendar_screen.dart';
 import 'worker_alerts_screen.dart';
 import 'worker_home_screen.dart';
@@ -21,6 +23,18 @@ class WorkerShell extends StatefulWidget {
 }
 
 class _WorkerShellState extends State<WorkerShell> {
+  @override
+  void initState() {
+    super.initState();
+    // Touch the worker's own profile so the syncSpecialistProfile function
+    // (re)publishes them on the customers' "Choose Specialist" list.
+    Session.instance.userDoc
+        ?.set({
+          'lastSeenAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true))
+        .catchError((Object e) => debugPrint('Worker check-in failed: $e'));
+  }
+
   int _tab = 0;
 
   void _go(int i) => setState(() => _tab = i);

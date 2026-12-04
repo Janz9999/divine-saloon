@@ -39,6 +39,8 @@ class Booking {
   final DateTime date;
   final String time; // e.g. "10:00"
   final String paymentMethod; // e.g. "Apple Pay" or "Visa ending in 4242"
+  final String? workerId; // chosen specialist's uid (null = any available)
+  final String? workerName;
   final DateTime createdAt;
   final BookingStatus status;
 
@@ -61,6 +63,8 @@ class Booking {
     required this.date,
     required this.time,
     required this.paymentMethod,
+    this.workerId,
+    this.workerName,
     required this.createdAt,
     this.status = BookingStatus.pending,
     this.doneAt,
@@ -94,6 +98,8 @@ class Booking {
     date: date ?? this.date,
     time: time ?? this.time,
     paymentMethod: paymentMethod,
+    workerId: workerId,
+    workerName: workerName,
     createdAt: createdAt,
     status: status ?? this.status,
     doneAt: doneAt ?? this.doneAt,
@@ -130,6 +136,8 @@ class Booking {
       date: _parseDateKey(d['date'] as String?),
       time: d['time'] as String? ?? '00:00',
       paymentMethod: d['paymentMethod'] as String? ?? '',
+      workerId: d['workerId'] as String?,
+      workerName: d['workerName'] as String?,
       createdAt: (d['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       status:
           BookingStatus.values.asNameMap()[d['status']] ??

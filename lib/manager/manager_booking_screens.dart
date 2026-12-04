@@ -601,6 +601,8 @@ class ManagerBookingDetailScreen extends StatelessWidget {
                         row('Pay at salon', mMoney(balance)),
                       ],
                       const Divider(height: 1, color: MColors.border),
+                      row('Specialist', b.workerName ?? 'Any available'),
+                      const Divider(height: 1, color: MColors.border),
                       row('Reference', b.reference),
                       const Divider(height: 1, color: MColors.border),
                       row(

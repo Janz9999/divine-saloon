@@ -7,6 +7,7 @@ import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 import 'gallery_store.dart';
 import 'salon_contact.dart';
+import 'specialists.dart';
 
 class SalonDetailScreen extends StatefulWidget {
   const SalonDetailScreen({super.key});
@@ -16,39 +17,13 @@ class SalonDetailScreen extends StatefulWidget {
 }
 
 class _SalonDetailScreenState extends State<SalonDetailScreen> {
-  int selectedSpecialistIndex = 0;
   String selectedCategory = 'ALL';
+  final Stream<List<Specialist>> _specialists = Specialist.streamActive();
 
   final List<String> categories = galleryCategories;
 
-  final List<Map<String, String>> specialists = [
-    {
-      'name': 'Bessie',
-      'image': 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=300',
-      'about':
-          'Bessie is best Hair Dresser in Our Saloon. He is Wonderful Person.',
-    },
-    {
-      'name': 'Jane',
-      'image': 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=300',
-      'about': 'Jane is an expert in Skincare and Facial Treatments with over 6 years of experience.',
-    },
-    {
-      'name': 'Gladys',
-      'image': 'https://images.unsplash.com/photo-1517841905240-472988babdf9?q=80&w=300',
-      'about': 'Gladys specializes in Bridal Makeup, Hair Styling, and Premium Nail Art.',
-    },
-    {
-      'name': 'Darlene',
-      'image': 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?q=80&w=300',
-      'about': 'Darlene is a Master Colorist and Hair Extensions Specialist.',
-    },
-  ];
-
   @override
   Widget build(BuildContext context) {
-    final selectedSpecialist = specialists[selectedSpecialistIndex];
-
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
@@ -181,77 +156,7 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: List.generate(specialists.length, (
-                              index,
-                            ) {
-                              final specialist = specialists[index];
-                              final isSelected =
-                                  selectedSpecialistIndex == index;
-
-                              return GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    selectedSpecialistIndex = index;
-                                  });
-                                },
-                                child: Column(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(2),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: isSelected
-                                              ? Colors.black
-                                              : Colors.transparent,
-                                          width: 2,
-                                        ),
-                                      ),
-                                      child: CircleAvatar(
-                                        radius: 30,
-                                        backgroundImage: NetworkImage(
-                                          specialist['image']!,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      specialist['name']!,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: isSelected
-                                            ? FontWeight.bold
-                                            : FontWeight.normal,
-                                        color: isSelected
-                                            ? Colors.black
-                                            : AppColors.text,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }),
-                          ),
-                          const SizedBox(height: 28),
-                          Text(
-                            'About ${selectedSpecialist['name']}',
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.black,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            selectedSpecialist['about']!,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: AppColors.muted,
-                              height: 1.4,
-                            ),
-                          ),
+                          _buildSpecialists(),
                         ],
                       ),
                     ),
@@ -415,6 +320,131 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
                     onPressed: () => openProfile(context),
                   ),
                 ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Live list of the salon's specialists (Firestore `specialists`), with
+  /// "Any available" first. The pick goes to [SpecialistChoice.selected],
+  /// which the booking flow sends to the server as workerId.
+  Widget _buildSpecialists() {
+    return StreamBuilder<List<Specialist>>(
+      stream: _specialists,
+      builder: (context, snap) {
+        if (snap.hasError) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              'Couldn’t load our team right now.',
+              style: TextStyle(fontSize: 13, color: AppColors.muted),
+            ),
+          );
+        }
+        if (!snap.hasData) {
+          return const SizedBox(
+            height: 96,
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          );
+        }
+        final team = snap.data!;
+        return ValueListenableBuilder<Specialist?>(
+          valueListenable: SpecialistChoice.selected,
+          builder: (context, chosen, _) {
+            // Drop a choice that's no longer on the team.
+            final current = team.where((s) => s.id == chosen?.id).firstOrNull;
+            if (chosen != null && current == null) {
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => SpecialistChoice.selected.value = null,
+              );
+            }
+            final picked = current;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  height: 96,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: team.length + 1,
+                    separatorBuilder: (_, _) => const SizedBox(width: 18),
+                    itemBuilder: (context, i) {
+                      final s = i == 0 ? null : team[i - 1];
+                      return _specialistChip(s, picked?.id == s?.id);
+                    },
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  picked == null
+                      ? 'Any available specialist'
+                      : 'About ${picked.name}',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black,
+                  ),
+                ),
+                if (picked != null && picked.position.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    picked.position,
+                    style: const TextStyle(fontSize: 13, color: AppColors.gold),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Text(
+                  picked == null
+                      ? (team.isEmpty
+                            ? 'Book any treatment and the salon will match you with the right person.'
+                            : 'No preference? We’ll match you with the right person for your treatment.')
+                      : (picked.bio.isNotEmpty
+                            ? picked.bio
+                            : '${picked.firstName} is part of the Divine team.'),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.muted,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _specialistChip(Specialist? s, bool isSelected) {
+    return GestureDetector(
+      onTap: () => SpecialistChoice.selected.value = s,
+      child: SizedBox(
+        width: 68,
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isSelected ? Colors.black : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              child: SpecialistAvatar(s, size: 60),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              s == null ? 'Any' : s.firstName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                color: isSelected ? Colors.black : AppColors.text,
               ),
             ),
           ],

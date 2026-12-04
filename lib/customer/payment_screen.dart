@@ -33,6 +33,7 @@ import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 import 'booking_store.dart';
 import 'profile/profile_store.dart';
+import 'specialists.dart';
 
 /// Must match the region in functions/index.js.
 const String _functionsRegion = 'europe-west2';
@@ -44,6 +45,9 @@ class PaymentScreen extends StatefulWidget {
   final String time;
   final double deposit;
 
+  /// Chosen specialist (null = any available). Sent as workerId.
+  final Specialist? specialist;
+
   const PaymentScreen({
     super.key,
     required this.serviceName,
@@ -51,6 +55,7 @@ class PaymentScreen extends StatefulWidget {
     required this.date,
     required this.time,
     required this.deposit,
+    this.specialist,
   });
 
   @override
@@ -172,6 +177,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
             'customerName': CustomerProfile.instance.fullName,
             'amount': _depositPence, // checked against the server's price
             'currency': 'gbp',
+            'workerId': widget.specialist?.id, // checked on the server
           });
       paymentId = result.data['paymentId'] as String;
       clientSecret = result.data['clientSecret'] as String;
@@ -495,6 +501,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
             ],
           ),
           const Divider(height: 24, color: _border),
+          _summaryRow('Specialist', widget.specialist?.name ?? 'Any available'),
+          const SizedBox(height: 6),
           _summaryRow('Treatment price', price == null ? 'POA' : '£$price'),
           const SizedBox(height: 6),
           _summaryRow('Deposit due now', _depositLabel, bold: true),

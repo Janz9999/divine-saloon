@@ -11,7 +11,6 @@ import '../theme/app_colors.dart';
 import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 
-
 import 'booking_store.dart';
 import 'salon_contact.dart';
 import 'salon_messages.dart';
@@ -591,6 +590,12 @@ class _AppointmentCard extends StatelessWidget {
             'Provider',
             Booking.salonName,
             bold: true,
+          ),
+          const SizedBox(height: 16),
+          _infoRow(
+            Icons.face_retouching_natural_outlined,
+            'Specialist',
+            booking.workerName ?? 'Any available',
           ),
           const SizedBox(height: 16),
           _infoRow(

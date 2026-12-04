@@ -48,6 +48,15 @@ service cloud.firestore {
       allow delete: if false; // account deletion goes through the deleteAccount function
     }
 
+    // ── Public specialist profiles ──
+    // Name, position, bio, skills and photo of each worker, copied from
+    // users/{uid} by the syncSpecialistProfile function. Any signed-in user
+    // can read them; only the server writes them.
+    match /specialists/{uid} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
     // ── Deposit payments ──
     // Written only by Cloud Functions; a customer can read their own.
     match /payments/{paymentId} {

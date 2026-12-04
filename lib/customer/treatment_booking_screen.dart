@@ -9,6 +9,7 @@ import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 
 import 'payment_screen.dart';
+import 'specialists.dart';
 import 'service_image.dart';
 
 /// Details, price list and date/time booking for one service card
@@ -117,6 +118,8 @@ class _TreatmentBookingScreenState extends State<TreatmentBookingScreen> {
           date: _selectedDate,
           time: _selectedTime!,
           deposit: _depositAmount,
+          // Specialist picked on the salon screen (null = any available).
+          specialist: SpecialistChoice.selected.value,
         ),
       ),
     );

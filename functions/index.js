@@ -32,13 +32,14 @@
 
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { getAuth } = require("firebase-admin/auth");
-const { getStorage } = require("firebase-admin/storage");
+const { getStorage, getDownloadURL } = require("firebase-admin/storage");
 const Stripe = require("stripe");
 
 initializeApp();
@@ -151,10 +152,28 @@ exports.createBookingPaymentIntent = onCall(
       );
     }
 
+    // Optional chosen specialist — must be a current, active worker.
+    let workerId = null;
+    let workerName = null;
+    if (data.workerId !== undefined && data.workerId !== null) {
+      const id = requireString(data, "workerId", 128);
+      const spec = await db.collection("specialists").doc(id).get();
+      if (!spec.exists || spec.get("active") !== true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "That specialist isn't available any more. Please choose another.",
+        );
+      }
+      workerId = id;
+      workerName = spec.get("name") || "";
+    }
+
     const paymentRef = db.collection("payments").doc();
     await paymentRef.set({
       uid,
       status: "pending",
+      workerId,
+      workerName,
       amount: DEPOSIT_PENCE,
       currency: CURRENCY,
       serviceName,
@@ -425,6 +444,8 @@ async function createBookingForPayment(paymentId, pi) {
       time: p.time,
       paymentMethod: methodLabel,
       paymentId,
+      workerId: p.workerId ?? null, // chosen specialist (null = any)
+      workerName: p.workerName ?? null,
       // Payment record
       paymentStatus: "paid",
       paymentIntentId: pi.id,
@@ -556,5 +577,57 @@ exports.deleteAccount = onCall(
     await getAuth().deleteUser(uid);
     logger.info(`Deleted account ${uid}`);
     return { deleted: true };
+  },
+);
+
+// ─────────────────────────────────────────────────────────────
+// 7. Public specialist profiles. Customers can't read users/{uid} (it holds
+//    private details), so each worker's PUBLIC fields are copied to
+//    specialists/{uid}: name, position, bio, skills and a photo URL.
+//    Runs on every users/{uid} change; removes the entry when someone stops
+//    being a worker or their profile is deleted. Region matches the
+//    Firestore database (eur3 multi-region → europe-west1).
+// ─────────────────────────────────────────────────────────────
+exports.syncSpecialistProfile = onDocumentWritten(
+  { document: "users/{uid}", region: "europe-west1" },
+  async (event) => {
+    const uid = event.params.uid;
+    const before = event.data?.before?.data();
+    const after = event.data?.after?.data();
+    const ref = db.collection("specialists").doc(uid);
+
+    if (after?.role !== "worker") {
+      if (before?.role === "worker") await ref.delete();
+      return; // customers / managers: nothing to publish
+    }
+
+    // Photo: a download URL for profilePhotos/{uid}, refreshed only when the
+    // worker uploads a new one (photoVersion changes).
+    const photoVersion = after.photoVersion ?? null;
+    let photoUrl = null;
+    if (photoVersion) {
+      const existing = await ref.get();
+      if (existing.exists && existing.get("photoVersion") === photoVersion) {
+        photoUrl = existing.get("photoUrl") ?? null;
+      } else {
+        try {
+          photoUrl = await getDownloadURL(getStorage().bucket().file(`profilePhotos/${uid}`));
+        } catch (err) {
+          logger.warn(`No profile photo for worker ${uid}`, err.message);
+        }
+      }
+    }
+
+    const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    await ref.set({
+      name: str(after.name, 80) || "Specialist",
+      position: str(after.position, 60),
+      bio: str(after.bio, 600),
+      skills: str(after.skills, 300),
+      photoUrl,
+      photoVersion,
+      active: after.active !== false, // set active: false on users/{uid} to hide someone
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   },
 );

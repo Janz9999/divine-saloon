@@ -137,7 +137,7 @@ mixin FirestoreProfile on ChangeNotifier {
     try {
       final bytes = await FirebaseStorage.instance
           .ref('profilePhotos/${u.uid}')
-          .getData(5 * 1024 * 1024);
+          .getData(15 * 1024 * 1024);
       if (bytes != null && _boundUid == u.uid) {
         photo = bytes;
         _savedPhoto = bytes;

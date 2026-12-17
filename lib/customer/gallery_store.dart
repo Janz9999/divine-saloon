@@ -38,6 +38,9 @@ class GalleryPost {
   final String caption;
   final DateTime postedAt;
 
+  /// The upload of this (local) photo failed; the manager can retry or discard.
+  final bool failed;
+
   const GalleryPost({
     required this.id,
     this.url,
@@ -46,7 +49,22 @@ class GalleryPost {
     required this.category,
     this.caption = '',
     required this.postedAt,
+    this.failed = false,
   });
+
+  /// True while a local photo is still being uploaded.
+  bool get uploading => bytes != null && !failed;
+
+  GalleryPost withFailed(bool value) => GalleryPost(
+    id: id,
+    url: url,
+    bytes: bytes,
+    storagePath: storagePath,
+    category: category,
+    caption: caption,
+    postedAt: postedAt,
+    failed: value,
+  );
 }
 
 class GalleryStore {
@@ -166,8 +184,10 @@ class GalleryStore {
     return null;
   }
 
-  /// Manager posts a photo: shown straight away, uploaded in the background.
-  void add({
+  /// Manager posts a photo: shown straight away while it uploads.
+  /// Completes with true once it is saved (Storage + Firestore), false if
+  /// the upload failed — the photo then stays in the list marked [failed].
+  Future<bool> add({
     required Uint8List bytes,
     required String category,
     String caption = '',
@@ -182,14 +202,22 @@ class GalleryStore {
     );
     _uploading.insert(0, pending);
     _publish();
-    _upload(doc, pending);
+    return _upload(pending);
   }
 
-  Future<void> _upload(
-    DocumentReference<Map<String, dynamic>> doc,
-    GalleryPost post,
-  ) async {
-    final path = 'gallery/${doc.id}';
+  /// Try a failed upload again. Completes with true on success.
+  Future<bool> retry(String id) {
+    final i = _uploading.indexWhere((p) => p.id == id);
+    if (i < 0 || !_uploading[i].failed) return Future.value(false);
+    final post = _uploading[i].withFailed(false);
+    _uploading[i] = post;
+    _publish();
+    return _upload(post);
+  }
+
+  Future<bool> _upload(GalleryPost post) async {
+    final doc = _col.doc(post.id);
+    final path = 'gallery/${post.id}';
     try {
       final ref = FirebaseStorage.instance.ref(path);
       await ref.putData(
@@ -204,11 +232,17 @@ class GalleryStore {
         'caption': post.caption,
         'postedAt': Timestamp.fromDate(post.postedAt),
       });
-    } catch (e) {
-      debugPrint('GalleryStore: upload failed: $e');
-    } finally {
       _uploading.removeWhere((p) => p.id == post.id);
       _publish();
+      return true;
+    } catch (e) {
+      debugPrint('GalleryStore: upload of $path failed: $e');
+      final i = _uploading.indexWhere((p) => p.id == post.id);
+      if (i >= 0) {
+        _uploading[i] = _uploading[i].withFailed(true);
+        _publish();
+      }
+      return false;
     }
   }
 

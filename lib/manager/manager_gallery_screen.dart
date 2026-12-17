@@ -51,25 +51,83 @@ class _ManagerGalleryScreenState extends State<ManagerGalleryScreen> {
     if (result == null) return;
 
     final (category, caption) = result;
-    for (final bytes in images.reversed) {
-      GalleryStore.instance.add(
-        bytes: bytes,
-        category: category,
-        caption: caption,
+    final total = images.length;
+    if (mounted) {
+      mSnack(context, total == 1 ? 'Posting photo…' : 'Posting $total photos…');
+    }
+    final results = await Future.wait([
+      for (final bytes in images.reversed)
+        GalleryStore.instance.add(
+          bytes: bytes,
+          category: category,
+          caption: caption,
+        ),
+    ]);
+    final n = results.where((ok) => ok).length;
+    final failed = total - n;
+
+    // Only log photos that actually reached the salon page.
+    if (n > 0) {
+      _logPosted(n, category);
+    }
+    if (!mounted) return;
+    if (failed == 0) {
+      mSnack(
+        context,
+        n == 1 ? 'Photo posted — customers can see it now' : '$n photos posted',
+      );
+    } else {
+      mSnack(
+        context,
+        n == 0
+            ? (failed == 1
+                  ? 'Photo could not be uploaded — tap it to retry'
+                  : '$failed photos could not be uploaded — tap them to retry')
+            : '$n posted, $failed failed — tap the marked photos to retry',
       );
     }
-    final n = images.length;
+  }
+
+  void _logPosted(int n, String category) {
     BookingStore.instance.log(
       ActivityKind.note,
       n == 1 ? 'Photo posted' : '$n photos posted',
       '${category[0]}${category.substring(1).toLowerCase()} · now on your salon page',
       read: true,
     );
+  }
+
+  /// A photo whose upload failed: retry it or discard it.
+  Future<void> _onFailedTap(GalleryPost p) async {
+    final retry = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Upload failed'),
+        content: const Text(
+          'This photo was not saved, so customers can\'t see it. '
+          'Check your connection and try again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Discard'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+    if (retry == null || !mounted) return;
+    if (!retry) {
+      GalleryStore.instance.remove(p.id);
+      return;
+    }
+    final ok = await GalleryStore.instance.retry(p.id);
+    if (ok) _logPosted(1, p.category);
     if (mounted) {
-      mSnack(
-        context,
-        n == 1 ? 'Photo posted — customers can see it now' : '$n photos posted',
-      );
+      mSnack(context, ok ? 'Photo posted' : 'Upload failed again');
     }
   }
 
@@ -165,21 +223,55 @@ class _ManagerGalleryScreenState extends State<ManagerGalleryScreen> {
                     return ClipRRect(
                       borderRadius: BorderRadius.circular(8),
                       child: GestureDetector(
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => GalleryPhotoScreen(
-                              post: p,
-                              onDelete: () {
-                                GalleryStore.instance.remove(p.id);
-                                mSnack(context, 'Photo deleted');
-                              },
+                        onTap: p.failed
+                            ? () => _onFailedTap(p)
+                            : p.uploading
+                            ? null
+                            : () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => GalleryPhotoScreen(
+                                    post: p,
+                                    onDelete: () {
+                                      GalleryStore.instance.remove(p.id);
+                                      mSnack(context, 'Photo deleted');
+                                    },
+                                  ),
+                                ),
+                              ),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColoredBox(
+                              color: MColors.border,
+                              child: GalleryImage(p),
                             ),
-                          ),
-                        ),
-                        child: ColoredBox(
-                          color: MColors.border,
-                          child: GalleryImage(p),
+                            if (p.uploading)
+                              const ColoredBox(
+                                color: Colors.black26,
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (p.failed)
+                              const ColoredBox(
+                                color: Colors.black45,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.error_outline,
+                                    color: Colors.white,
+                                    size: 28,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     );

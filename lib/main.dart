@@ -37,41 +37,84 @@ class AppBootstrap extends StatefulWidget {
 }
 
 class _AppBootstrapState extends State<AppBootstrap> {
-  late Future<bool> _startup = _initFirebase();
+  late Future<StartupDestination> _startup = _initFirebase();
 
-  /// Starts Firebase; returns true if the app should open on the
-  /// "Verify your email" screen (signed-in customer, email not verified).
-  static Future<bool> _initFirebase() async {
+  /// Starts Firebase, then works out which screen the app should open on.
+  static Future<StartupDestination> _initFirebase() async {
     // On "Try again" (or a hot restart) Firebase may already be running.
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
       ).timeout(const Duration(seconds: 20));
     }
+    // Firebase Auth on iOS / Android keeps the signed-in user in the
+    // Keychain / app storage by itself, so the session survives restarts.
+    // (setPersistence() is web-only in FlutterFire and isn't needed here.)
     Session.instance.start(); // follows sign-in + the user's Firestore profile
     BookingStore.instance.start(); // syncs bookings with Firestore
     await _initStripe();
-    return _needsEmailVerificationAtStartup();
+    return _resolveStartupDestination();
   }
 
-  /// A customer who signed up but closed the app before verifying is still
-  /// signed in — send them straight back to "Verify your email". Any error
-  /// (e.g. offline) falls back to the Welcome screen; login checks again.
-  static Future<bool> _needsEmailVerificationAtStartup() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null || user.emailVerified || !usesPasswordSignIn(user)) {
-      return false;
-    }
+  /// Waits for Firebase Auth to finish restoring the saved session (the first
+  /// authStateChanges event), then picks the first screen:
+  ///  - signed out                         → Welcome
+  ///  - signed-in customer, not verified   → Verify your email
+  ///  - signed in with a valid role        → that role's home screen
+  /// Never signs the user out: if something can't be checked (e.g. offline
+  /// with nothing cached) it falls back to Welcome and the user stays signed in.
+  static Future<StartupDestination> _resolveStartupDestination() async {
+    User? user;
     try {
-      await user.reload().timeout(const Duration(seconds: 8));
-      final fresh = FirebaseAuth.instance.currentUser;
-      if (fresh == null) return false;
-      final role = await fetchRole(fresh.uid)
-          .timeout(const Duration(seconds: 8));
-      return mustVerifyEmail(fresh, role);
+      user = await FirebaseAuth.instance.authStateChanges().first.timeout(
+        const Duration(seconds: 10),
+      );
     } catch (e) {
-      debugPrint('Startup email-verification check skipped: $e');
-      return false;
+      debugPrint('Startup: auth state not reported in time: $e');
+      user = FirebaseAuth.instance.currentUser;
+    }
+    if (user == null) return const StartupDestination.welcome();
+
+    final String? role;
+    try {
+      role = await _fetchRoleForStartup(user.uid);
+    } catch (e) {
+      debugPrint('Startup: could not load the user\'s role: $e');
+      return const StartupDestination.welcome();
+    }
+
+    if (mustVerifyEmail(user, role)) {
+      // The cached user says "not verified" — they may have verified since.
+      try {
+        await user.reload().timeout(const Duration(seconds: 8));
+        final fresh = FirebaseAuth.instance.currentUser;
+        if (fresh == null) return const StartupDestination.welcome();
+        if (mustVerifyEmail(fresh, role)) {
+          return const StartupDestination.verifyEmail();
+        }
+      } catch (e) {
+        debugPrint('Startup: email-verification refresh skipped: $e');
+        return const StartupDestination.verifyEmail();
+      }
+    }
+
+    if (homeRouteForRole(role) == null) {
+      // No profile / no valid role: let the login screen explain it.
+      return const StartupDestination.welcome();
+    }
+    return StartupDestination.home(role!);
+  }
+
+  /// The role from users/{uid}: from the server, or from Firestore's offline
+  /// cache when there's no connection.
+  static Future<String?> _fetchRoleForStartup(String uid) async {
+    final doc = FirebaseFirestore.instance.collection('users').doc(uid);
+    try {
+      final snap = await doc.get().timeout(const Duration(seconds: 8));
+      return snap.data()?['role'] as String?;
+    } catch (e) {
+      final cached = await doc.get(const GetOptions(source: Source.cache));
+      return cached.data()?['role'] as String?;
     }
   }
 
@@ -107,7 +150,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<bool>(
+    return FutureBuilder<StartupDestination>(
       future: _startup,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
@@ -119,7 +162,9 @@ class _AppBootstrapState extends State<AppBootstrap> {
             child: _StartupError(error: snapshot.error!, onRetry: _retry),
           );
         }
-        return SalonApp(startOnVerifyEmail: snapshot.data ?? false);
+        return SalonApp(
+          startup: snapshot.data ?? const StartupDestination.welcome(),
+        );
       },
     );
   }
@@ -231,11 +276,41 @@ class _StartupError extends StatelessWidget {
   }
 }
 
-class SalonApp extends StatelessWidget {
-  /// Open on "Verify your email" instead of Welcome (see AppBootstrap).
-  final bool startOnVerifyEmail;
+/// The screen the app opens on, decided once auth state has been restored.
+class StartupDestination {
+  /// The signed-in user's role when opening on their home screen.
+  final String? role;
+  final bool verifyEmail;
 
-  const SalonApp({super.key, this.startOnVerifyEmail = false});
+  const StartupDestination.welcome() : role = null, verifyEmail = false;
+  const StartupDestination.verifyEmail() : role = null, verifyEmail = true;
+  const StartupDestination.home(String this.role) : verifyEmail = false;
+}
+
+class SalonApp extends StatelessWidget {
+  final StartupDestination startup;
+
+  const SalonApp({
+    super.key,
+    this.startup = const StartupDestination.welcome(),
+  });
+
+  /// Welcome always stays the bottom route, so every "Log out"
+  /// (popUntil isFirst) still lands there; a restored session opens with the
+  /// user's home screen (or "Verify your email") pushed on top of it.
+  List<Route<dynamic>> _initialRoutes(String _) {
+    final welcome = MaterialPageRoute<void>(
+      builder: (_) => const WelcomeScreen(),
+    );
+    if (startup.verifyEmail) {
+      return [
+        welcome,
+        MaterialPageRoute<void>(builder: (_) => const VerifyEmailScreen()),
+      ];
+    }
+    final home = homeRouteForRole(startup.role);
+    return [welcome, ?home];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -269,9 +344,11 @@ class SalonApp extends StatelessWidget {
           ),
         );
       },
-      home: startOnVerifyEmail
-          ? const VerifyEmailScreen()
-          : const WelcomeScreen(),
+      onGenerateInitialRoutes: _initialRoutes,
+      // The app has no named routes; this just gives MaterialApp a Navigator
+      // (it can't take `home` together with onGenerateInitialRoutes).
+      onGenerateRoute: (_) =>
+          MaterialPageRoute<void>(builder: (_) => const WelcomeScreen()),
     );
   }
 }

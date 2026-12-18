@@ -6,6 +6,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../auth/auth_routing.dart' show workerViewRoute;
+import '../data/session.dart';
 import 'manager_store.dart';
 import 'manager_ui.dart';
 
@@ -176,6 +178,37 @@ class _ManagerProfileScreenState extends State<ManagerProfileScreen> {
               'Your team can see your name and position.',
               style: TextStyle(fontSize: 13.5, color: MColors.muted),
             ),
+          ),
+          // Only for a manager who also takes bookings (worksAsSpecialist).
+          ValueListenableBuilder<SessionUser?>(
+            valueListenable: Session.instance.user,
+            builder: (context, user, _) {
+              if (user?.worksAsSpecialist != true) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(top: 26),
+                child: MCard(
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Your bookings as a specialist, and Mark as Done.',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            color: MColors.muted,
+                          ),
+                        ),
+                      ),
+                      MLink(
+                        'Worker view',
+                        onTap: () => Navigator.push(context, workerViewRoute()),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
           ),
           const SizedBox(height: 26),
           Center(child: MLink('Log out', onTap: _logOut)),

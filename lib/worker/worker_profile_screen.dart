@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../data/session.dart';
 import '../manager/manager_ui.dart' show MField;
 import 'worker_ui.dart';
 import '../theme/app_text.dart';
@@ -236,6 +237,16 @@ class _WorkerProfileScreenState extends State<WorkerProfileScreen> {
               style: TextStyle(fontSize: 12.5, color: WColors.muted),
             ),
           ),
+          // A manager working as a specialist opened this on top of the
+          // manager screens: offer the way back.
+          if (Session.instance.user.value?.isManager == true &&
+              Navigator.canPop(context)) ...[
+            const SizedBox(height: 22),
+            WPrimaryButton(
+              'Back to manager view',
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
           const SizedBox(height: 22),
           Center(
             child: TextButton(

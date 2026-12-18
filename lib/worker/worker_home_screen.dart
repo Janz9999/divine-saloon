@@ -6,6 +6,7 @@
 import 'package:flutter/material.dart';
 
 import '../customer/booking_store.dart';
+import '../data/session.dart';
 import '../manager/manager_ui.dart' show callCustomer, sameDay, dayOnly;
 import 'worker_mark_done_screen.dart';
 import 'worker_ui.dart';
@@ -27,6 +28,9 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
   final _search = TextEditingController();
   _Show _show = _Show.all;
   _Range _range = _Range.today;
+
+  /// Only bookings where the customer chose me as their specialist.
+  bool _mineOnly = false;
 
   @override
   void dispose() {
@@ -56,9 +60,12 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
         _search,
       ]),
       builder: (context, _) {
-        // Workers only see bookings the manager has confirmed.
+        // Workers only see bookings the manager has confirmed. "Mine" narrows
+        // that to bookings where the customer picked this specialist
+        // ("any available" bookings have no workerId, so they stay under All).
+        final uid = Session.instance.user.value?.uid;
         final mine = BookingStore.instance.bookings.value
-            .where((b) => b.isConfirmed)
+            .where((b) => b.isConfirmed && (!_mineOnly || b.workerId == uid))
             .toList();
         final done = mine.where((b) => b.isDone).length;
         final q = _search.text.trim().toLowerCase();
@@ -178,6 +185,12 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
               spacing: 0,
               runSpacing: 8,
               children: [
+                WChip(
+                  'Mine',
+                  selected: _mineOnly,
+                  onTap: () => setState(() => _mineOnly = !_mineOnly),
+                ),
+                const SizedBox(width: 8),
                 WChip(
                   'All bookings',
                   selected: _show == _Show.all,

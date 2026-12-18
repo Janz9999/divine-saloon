@@ -584,6 +584,7 @@ exports.deleteAccount = onCall(
 // 7. Public specialist profiles. Customers can't read users/{uid} (it holds
 //    private details), so each worker's PUBLIC fields are copied to
 //    specialists/{uid}: name, position, bio, skills and a photo URL.
+//    A manager with worksAsSpecialist: true is published too.
 //    Runs on every users/{uid} change; removes the entry when someone stops
 //    being a worker or their profile is deleted. Region matches the
 //    Firestore database (eur3 multi-region → europe-west1).
@@ -596,9 +597,16 @@ exports.syncSpecialistProfile = onDocumentWritten(
     const after = event.data?.after?.data();
     const ref = db.collection("specialists").doc(uid);
 
-    if (after?.role !== "worker") {
-      if (before?.role === "worker") await ref.delete();
-      return; // customers / managers: nothing to publish
+    // Workers, plus a manager who also takes bookings (worksAsSpecialist).
+    // The role check matters: anyone can set worksAsSpecialist on their own
+    // profile, but only staff roles are ever published.
+    const isSpecialist = (d) =>
+      d?.role === "worker" ||
+      (d?.role === "manager" && d?.worksAsSpecialist === true);
+
+    if (!isSpecialist(after)) {
+      if (isSpecialist(before)) await ref.delete();
+      return; // customers / other managers: nothing to publish
     }
 
     // Photo: a download URL for profilePhotos/{uid}, refreshed only when the

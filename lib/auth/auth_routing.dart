@@ -56,15 +56,35 @@ Route<void>? homeRouteForRole(String? role) => switch (role) {
   _ => null,
 };
 
+/// The worker area opened on top of the manager area, for a manager who
+/// also works as a specialist. Back returns to the manager screens.
+Route<void> workerViewRoute() => MaterialPageRoute(
+  builder: (_) => const RequireRole(
+    'worker',
+    orSpecialistManager: true,
+    child: WorkerShell(),
+  ),
+);
+
 /// Shows [child] only while the signed-in user's role (from their users/{uid}
 /// document, which users can't edit) is [role]. Anyone else — e.g. a
 /// customer, or staff whose role was changed while signed in — sees a
 /// "no access" screen instead. The Firestore rules enforce the same thing on
 /// the data, so this is the UI half of the lock.
+///
+/// [orSpecialistManager] also lets in a manager who works as a specialist
+/// (used for the worker area). A manager can already read everything a
+/// worker can, so this grants no extra data access.
 class RequireRole extends StatelessWidget {
   final String role;
+  final bool orSpecialistManager;
   final Widget child;
-  const RequireRole(this.role, {super.key, required this.child});
+  const RequireRole(
+    this.role, {
+    super.key,
+    required this.child,
+    this.orSpecialistManager = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -77,7 +97,10 @@ class RequireRole extends StatelessWidget {
             body: Center(child: CircularProgressIndicator()),
           );
         }
-        if (user.role == role) return child;
+        if (user.role == role ||
+            (orSpecialistManager && user.worksAsSpecialist)) {
+          return child;
+        }
         return Scaffold(
           body: SafeArea(
             child: Padding(

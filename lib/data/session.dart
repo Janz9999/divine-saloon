@@ -29,6 +29,11 @@ class SessionUser {
 
   bool get isManager => role == 'manager';
   bool get isStaff => role == 'manager' || role == 'worker';
+
+  /// A manager who also takes bookings (users/{uid}.worksAsSpecialist, set in
+  /// the Firebase console). She keeps role 'manager' and can open the
+  /// worker view; customers setting the flag on themselves gain nothing.
+  bool get worksAsSpecialist => isManager && data['worksAsSpecialist'] == true;
 }
 
 class Session {

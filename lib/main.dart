@@ -755,8 +755,11 @@ class _AuthScreenState extends State<AuthScreen> {
           Container(
             decoration: const BoxDecoration(
               image: DecorationImage(
-                image: NetworkImage(
-                  'https://images.unsplash.com/photo-1562322140-8baeececf3df?q=80&w=1000',
+                // Bundled at 1600×2400; decoded at 1200px wide to keep
+                // memory use low on the login screen.
+                image: ResizeImage(
+                  AssetImage('lib/assets/images/loginscreen2.jpg'),
+                  width: 1200,
                 ),
                 fit: BoxFit.cover,
               ),

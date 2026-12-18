@@ -6,6 +6,9 @@
 //   flutter run   --dart-define-from-file=config/stripe.test.json
 //   flutter build appbundle --dart-define-from-file=config/stripe.live.json
 //
+// Release builds made in Xcode (Product > Archive) read config/stripe.live.json
+// by themselves: see ios/scripts/stripe_defines.sh.
+//
 // See config/stripe.example.json. Only the PUBLISHABLE key goes in the app;
 // the secret key is a Firebase secret used by functions/index.js.
 

@@ -66,10 +66,10 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyB-LF0RyE48FLNgrqDlR5ssbbJ-2qfgcro',
-    appId: '1:455268442209:ios:865b7907f0eb3c5bb10a20',
+    appId: '1:455268442209:ios:6e0672e68fc275eeb10a20',
     messagingSenderId: '455268442209',
     projectId: 'divine-saloon',
     storageBucket: 'divine-saloon.firebasestorage.app',
-    iosBundleId: 'com.example.salonApp',
+    iosBundleId: 'com.divinesaloon.app',
   );
 }

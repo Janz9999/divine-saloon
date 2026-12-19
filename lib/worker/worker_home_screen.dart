@@ -414,6 +414,14 @@ class _BookingCard extends StatelessWidget {
                               color: WColors.muted,
                             ),
                           ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Specialist: ${b.specialistLabel}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: WColors.text,
+                            ),
+                          ),
                         ],
                       ),
                     ),

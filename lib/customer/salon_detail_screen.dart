@@ -379,9 +379,7 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  picked == null
-                      ? 'Any available specialist'
-                      : 'About ${picked.name}',
+                  picked == null ? kAnySpecialistLabel : 'About ${picked.name}',
                   style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
@@ -419,35 +417,42 @@ class _SalonDetailScreenState extends State<SalonDetailScreen> {
   }
 
   Widget _specialistChip(Specialist? s, bool isSelected) {
-    return GestureDetector(
-      onTap: () => SpecialistChoice.selected.value = s,
-      child: SizedBox(
-        width: 68,
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isSelected ? Colors.black : Colors.transparent,
-                  width: 2,
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: s == null ? kAnySpecialistLabel : s.name,
+      child: GestureDetector(
+        // Opaque so taps on the gaps around the avatar/name also select.
+        behavior: HitTestBehavior.opaque,
+        onTap: () => SpecialistChoice.selected.value = s,
+        child: SizedBox(
+          width: 68,
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: isSelected ? Colors.black : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
+                child: SpecialistAvatar(s, size: 60),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                s == null ? 'Any' : s.firstName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  color: isSelected ? Colors.black : AppColors.text,
                 ),
               ),
-              child: SpecialistAvatar(s, size: 60),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              s == null ? 'Any' : s.firstName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected ? Colors.black : AppColors.text,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

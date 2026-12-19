@@ -595,7 +595,7 @@ class _AppointmentCard extends StatelessWidget {
           _infoRow(
             Icons.face_retouching_natural_outlined,
             'Specialist',
-            booking.workerName ?? 'Any available',
+            booking.specialistLabel,
           ),
           const SizedBox(height: 16),
           _infoRow(

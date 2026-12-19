@@ -41,6 +41,11 @@ class Booking {
   final String paymentMethod; // e.g. "Apple Pay" or "Visa ending in 4242"
   final String? workerId; // chosen specialist's uid (null = any available)
   final String? workerName;
+
+  /// "Specialist: …" text for lists and details.
+  String get specialistLabel => (workerName ?? '').trim().isNotEmpty
+      ? workerName!.trim()
+      : 'Any available';
   final DateTime createdAt;
   final BookingStatus status;
 
@@ -136,8 +141,12 @@ class Booking {
       date: _parseDateKey(d['date'] as String?),
       time: d['time'] as String? ?? '00:00',
       paymentMethod: d['paymentMethod'] as String? ?? '',
-      workerId: d['workerId'] as String?,
-      workerName: d['workerName'] as String?,
+      // specialistId / specialistName are the newer field names; older
+      // bookings only have workerId / workerName.
+      workerId: d['specialistId'] as String? ?? d['workerId'] as String?,
+      workerName: d['specialistId'] != null
+          ? d['specialistName'] as String?
+          : d['workerName'] as String?,
       createdAt: (d['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       status:
           BookingStatus.values.asNameMap()[d['status']] ??

@@ -53,17 +53,35 @@ class Specialist {
     );
   }
 
-  /// Active specialists, A–Z, live.
+  /// Admin / test accounts (e.g. "superadmin", "Test Worker") that were
+  /// given a staff role but aren't real specialists customers can book.
+  /// The proper fix for a real person is `active: false` on users/{uid}.
+  static final RegExp _adminOrTest = RegExp(
+    r'super\s*admin|\badmin\b|\btest(er|ing)?\b|\bdemo\b|\bdummy\b',
+    caseSensitive: false,
+  );
+
+  bool get isAdminOrTestAccount =>
+      _adminOrTest.hasMatch(name) || _adminOrTest.hasMatch(position);
+
+  /// Active specialists customers can choose, A–Z, live.
   static Stream<List<Specialist>> streamActive() => FirebaseFirestore.instance
       .collection('specialists')
       .where('active', isEqualTo: true)
       .snapshots()
       .map(
-        (snap) => [
-          for (final d in snap.docs) Specialist.fromDoc(d),
-        ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())),
+        (snap) =>
+            [for (final d in snap.docs) Specialist.fromDoc(d)]
+                .where((s) => !s.isAdminOrTestAccount)
+                .toList()
+              ..sort(
+                (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+              ),
       );
 }
+
+/// Shown (and stored as specialistName) when the customer picked "Any".
+const String kAnySpecialistLabel = 'Any available specialist';
 
 /// The specialist the customer picked on the salon screen (null = any).
 class SpecialistChoice {

@@ -174,6 +174,8 @@ exports.createBookingPaymentIntent = onCall(
       status: "pending",
       workerId,
       workerName,
+      specialistId: workerId,
+      specialistName: workerName ?? "Any available specialist",
       amount: DEPOSIT_PENCE,
       currency: CURRENCY,
       serviceName,
@@ -446,6 +448,8 @@ async function createBookingForPayment(paymentId, pi) {
       paymentId,
       workerId: p.workerId ?? null, // chosen specialist (null = any)
       workerName: p.workerName ?? null,
+      specialistId: p.workerId ?? null,
+      specialistName: p.workerName || "Any available specialist",
       // Payment record
       paymentStatus: "paid",
       paymentIntentId: pi.id,

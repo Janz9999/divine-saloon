@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_stripe/flutter_stripe.dart';
 
 import 'auth/auth_routing.dart';
+import 'auth/password_policy.dart';
 import 'auth/verify_email_screen.dart';
 import 'config/app_config.dart';
 import 'firebase_options.dart';
@@ -522,7 +523,8 @@ class _AuthScreenState extends State<AuthScreen> {
       case 'email-already-in-use':
         return 'An account already exists for that email. Try logging in.';
       case 'weak-password':
-        return 'Password is too weak. Use at least 6 characters.';
+      case 'password-does-not-meet-requirements':
+        return kPasswordPolicyMessage;
       case 'invalid-email':
         return 'That email address is not valid.';
       case 'user-disabled':
@@ -674,8 +676,9 @@ class _AuthScreenState extends State<AuthScreen> {
       _showError('Please fill in all fields!');
       return;
     }
-    if (password.length < 6) {
-      _showError('Password must be at least 6 characters.');
+    final passwordError = validatePassword(password);
+    if (passwordError != null) {
+      _showError(passwordError);
       return;
     }
     if (!agreeToTerms) {
@@ -936,6 +939,12 @@ class _AuthScreenState extends State<AuthScreen> {
                       decoration: InputDecoration(
                         hintText: 'Password',
                         hintStyle: const TextStyle(color: Colors.white38),
+                        helperText: isLogin ? null : kPasswordRequirementHint,
+                        helperMaxLines: 2,
+                        helperStyle: const TextStyle(
+                          color: Colors.white60,
+                          fontSize: 11,
+                        ),
                         prefixIcon: const Icon(
                           Icons.lock_outline,
                           color: Colors.white70,

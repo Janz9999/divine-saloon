@@ -438,6 +438,7 @@ class PField extends StatelessWidget {
   final Widget? suffix;
   final String? Function(String?)? validator;
   final TextCapitalization capitalization;
+  final bool obscure;
 
   const PField({
     super.key,
@@ -452,6 +453,7 @@ class PField extends StatelessWidget {
     this.suffix,
     this.validator,
     this.capitalization = TextCapitalization.sentences,
+    this.obscure = false,
   });
 
   @override
@@ -475,6 +477,9 @@ class PField extends StatelessWidget {
             onTap: onTap,
             validator: validator,
             textCapitalization: capitalization,
+            obscureText: obscure,
+            autocorrect: !obscure,
+            enableSuggestions: !obscure,
             style: const TextStyle(fontSize: 15.5, color: PColors.text),
             decoration: pInputDecoration(hint: hint, suffix: suffix),
           ),
@@ -503,6 +508,7 @@ InputDecoration pInputDecoration({String? hint, Widget? suffix}) {
     fillColor: Colors.white,
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
     suffixIcon: suffix,
+    errorMaxLines: 3,
     enabledBorder: border(PColors.border),
     focusedBorder: border(PColors.brown, 1.4),
     errorBorder: border(AppColors.danger.withValues(alpha: 0.6)),

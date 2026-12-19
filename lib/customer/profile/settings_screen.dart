@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'change_password_screen.dart';
 import 'profile_store.dart';
 import 'profile_ui.dart';
 import '../../config/app_config.dart';
@@ -172,7 +173,17 @@ class SettingsScreen extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
             child: Column(
               children: [
-                _link(context, 'Password & security', 'Manage your sign-in'),
+                _link(
+                  context,
+                  'Password & security',
+                  'Manage your sign-in',
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ChangePasswordScreen(),
+                    ),
+                  ),
+                ),
                 const Divider(height: 1, color: PColors.border),
                 _link(context, 'Language', 'English (UK)'),
                 const Divider(height: 1, color: PColors.border),

@@ -393,6 +393,20 @@ function money(pence) {
   return Number.isInteger(pounds) ? `£${pounds}` : `£${pounds.toFixed(2)}`;
 }
 
+/** Stripe's hosted receipt URL for the charge, or null. Only https stripe.com links. */
+function stripeReceiptUrl(pi) {
+  const url = pi.latest_charge?.receipt_url;
+  if (typeof url !== "string") return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && (u.hostname === "stripe.com" || u.hostname.endsWith(".stripe.com"))
+      ? url
+      : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function createBookingForPayment(paymentId, pi) {
   const paymentRef = db.collection("payments").doc(paymentId);
   const counterRef = db.collection("counters").doc("bookings");
@@ -455,6 +469,8 @@ async function createBookingForPayment(paymentId, pi) {
       paymentIntentId: pi.id,
       amountPaid, // pence (Stripe's smallest currency unit)
       currency: CURRENCY,
+      // Stripe's hosted receipt (latest_charge is expanded by every caller).
+      receiptUrl: stripeReceiptUrl(pi),
       status: "pending", // waiting for the salon to accept
       createdAt: now,
       doneBy: "",

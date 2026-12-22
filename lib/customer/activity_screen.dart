@@ -12,6 +12,7 @@ import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 
 import 'booking_store.dart';
+import 'receipt/receipt_actions.dart';
 import 'salon_contact.dart';
 import 'salon_messages.dart';
 
@@ -436,6 +437,10 @@ class BookingDetailScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               _AppointmentCard(booking: booking),
+              if (booking.isPaid) ...[
+                const SizedBox(height: 14),
+                ReceiptActions(booking: booking),
+              ],
               BookingMessages(reference: booking.reference),
               const SizedBox(height: 26),
 

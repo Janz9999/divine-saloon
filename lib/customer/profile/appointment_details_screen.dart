@@ -8,6 +8,7 @@ import '../../theme/app_colors.dart';
 
 import '../activity_screen.dart' show openSalonDirections;
 import '../booking_store.dart';
+import '../receipt/receipt_actions.dart';
 import 'profile_ui.dart';
 
 class AppointmentDetailsScreen extends StatelessWidget {
@@ -271,6 +272,10 @@ class AppointmentDetailsScreen extends StatelessWidget {
                 ],
               ),
             ),
+            if (b.isPaid) ...[
+              const SizedBox(height: 14),
+              ReceiptActions(booking: b, color: PColors.text),
+            ],
             const SizedBox(height: 30),
             Text('Divine Aesthetics & Beauty', style: serif(22)),
             const SizedBox(height: 12),

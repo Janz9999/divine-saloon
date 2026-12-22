@@ -42,6 +42,15 @@ class Booking {
   final String? workerId; // chosen specialist's uid (null = any available)
   final String? workerName;
 
+  // Payment record, written by the Cloud Function once Stripe confirms the
+  // payment. Older bookings may not have all of these.
+  final String paymentStatus; // 'paid' (empty on very old bookings)
+  final int? amountPaid; // smallest currency unit (pence)
+  final String currency; // ISO code, lower case, e.g. 'gbp'
+  final String paymentIntentId;
+  final String paymentId;
+  final String? receiptUrl; // Stripe's hosted receipt, when known
+
   /// "Specialist: …" text for lists and details.
   String get specialistLabel => (workerName ?? '').trim().isNotEmpty
       ? workerName!.trim()
@@ -70,6 +79,12 @@ class Booking {
     required this.paymentMethod,
     this.workerId,
     this.workerName,
+    this.paymentStatus = '',
+    this.amountPaid,
+    this.currency = 'gbp',
+    this.paymentIntentId = '',
+    this.paymentId = '',
+    this.receiptUrl,
     required this.createdAt,
     this.status = BookingStatus.pending,
     this.doneAt,
@@ -105,6 +120,12 @@ class Booking {
     paymentMethod: paymentMethod,
     workerId: workerId,
     workerName: workerName,
+    paymentStatus: paymentStatus,
+    amountPaid: amountPaid,
+    currency: currency,
+    paymentIntentId: paymentIntentId,
+    paymentId: paymentId,
+    receiptUrl: receiptUrl,
     createdAt: createdAt,
     status: status ?? this.status,
     doneAt: doneAt ?? this.doneAt,
@@ -147,6 +168,14 @@ class Booking {
       workerName: d['specialistId'] != null
           ? d['specialistName'] as String?
           : d['workerName'] as String?,
+      paymentStatus: d['paymentStatus'] as String? ?? '',
+      amountPaid: (d['amountPaid'] as num?)?.toInt(),
+      currency: (d['currency'] as String?)?.trim().isNotEmpty == true
+          ? (d['currency'] as String).trim().toLowerCase()
+          : 'gbp',
+      paymentIntentId: d['paymentIntentId'] as String? ?? '',
+      paymentId: d['paymentId'] as String? ?? '',
+      receiptUrl: d['receiptUrl'] as String?,
       createdAt: (d['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       status:
           BookingStatus.values.asNameMap()[d['status']] ??
@@ -158,6 +187,16 @@ class Booking {
   }
 
   bool get isPending => status == BookingStatus.pending;
+
+  /// The deposit was paid. Bookings are only ever created after Stripe
+  /// confirms payment; very old ones have no paymentStatus but a deposit.
+  bool get isPaid =>
+      paymentStatus == 'paid' ||
+      (paymentStatus.isEmpty && (amountPaid ?? 0) + depositPaid > 0);
+
+  /// Amount actually paid, in major units (pounds).
+  double get amountPaidMajor =>
+      amountPaid != null ? amountPaid! / 100 : depositPaid;
   bool get isConfirmed => status == BookingStatus.confirmed;
 
   /// Still going ahead (waiting for the salon, or confirmed).

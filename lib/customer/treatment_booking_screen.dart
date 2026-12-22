@@ -9,6 +9,7 @@ import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 
 import 'payment_screen.dart';
+import 'pinned_back_button.dart';
 import 'specialists.dart';
 import 'service_image.dart';
 
@@ -131,112 +132,102 @@ class _TreatmentBookingScreenState extends State<TreatmentBookingScreen> {
       backgroundColor: Colors.white,
       bottomNavigationBar: _buildBottomNav(),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildBanner(),
-              const SizedBox(height: 20),
-              _buildDetails(),
-              const SizedBox(height: 22),
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildBanner(),
+                  const SizedBox(height: 20),
+                  _buildDetails(),
+                  const SizedBox(height: 22),
 
-              // Price list
-              const Text(
-                'Treatments & Prices',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Tap a treatment to select it',
-                style: TextStyle(fontSize: 11.5, color: AppColors.muted),
-              ),
-              const SizedBox(height: 10),
-              if (_services.isEmpty)
-                Text(
-                  'Prices coming soon',
-                  style: TextStyle(fontSize: 13, color: AppColors.muted),
-                ),
-              for (int i = 0; i < _services.length; i++) _buildServiceTile(i),
-              if (_services.any((s) => s['price'] == null))
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    'POA = price on application, confirmed at your consultation.',
-                    style: TextStyle(fontSize: 11, color: AppColors.muted),
+                  // Price list
+                  const Text(
+                    'Treatments & Prices',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                   ),
-                ),
-
-              const SizedBox(height: 30),
-              _buildDateSection(),
-              const SizedBox(height: 20),
-              _buildTimeSection(),
-              const SizedBox(height: 40),
-
-              // Book button
-              Center(
-                child: SizedBox(
-                  width: 210,
-                  height: 46,
-                  child: ElevatedButton(
-                    onPressed: _bookNow,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _pink,
-                      foregroundColor: AppColors.text,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(30),
-                        side: const BorderSide(color: _pinkBorder),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Tap a treatment to select it',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.muted),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_services.isEmpty)
+                    Text(
+                      'Prices coming soon',
+                      style: TextStyle(fontSize: 13, color: AppColors.muted),
+                    ),
+                  for (int i = 0; i < _services.length; i++)
+                    _buildServiceTile(i),
+                  if (_services.any((s) => s['price'] == null))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'POA = price on application, confirmed at your consultation.',
+                        style: TextStyle(fontSize: 11, color: AppColors.muted),
                       ),
                     ),
-                    child: Text(
-                      'Book Now £${_depositAmount.toStringAsFixed(0)}',
-                      style: const TextStyle(fontSize: 15),
+
+                  const SizedBox(height: 30),
+                  _buildDateSection(),
+                  const SizedBox(height: 20),
+                  _buildTimeSection(),
+                  const SizedBox(height: 40),
+
+                  // Book button
+                  Center(
+                    child: SizedBox(
+                      width: 210,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: _bookNow,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _pink,
+                          foregroundColor: AppColors.text,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(30),
+                            side: const BorderSide(color: _pinkBorder),
+                          ),
+                        ),
+                        child: Text(
+                          'Book Now £${_depositAmount.toStringAsFixed(0)}',
+                          style: const TextStyle(fontSize: 15),
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+            // Pinned above the scroll view so it never scrolls away.
+            // Same spot as before: banner (16, 10) + 12.
+            const PinnedBackButton(
+              left: 28,
+              top: 22,
+              size: 34,
+              iconSize: 24,
+              opacity: 0.35,
+            ),
+          ],
         ),
       ),
     );
   }
 
-  // 1. Banner photo with back button
+  // 1. Banner photo (the back button is pinned on top, see build)
   Widget _buildBanner() {
-    return Stack(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: ServiceImage(
-            _card['image'] as String,
-            fallbackPath: widget.fallbackImage,
-            height: 200,
-            width: double.infinity,
-          ),
-        ),
-        Positioned(
-          top: 12,
-          left: 12,
-          child: GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.35),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.chevron_left,
-                color: Colors.white,
-                size: 24,
-              ),
-            ),
-          ),
-        ),
-      ],
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: ServiceImage(
+        _card['image'] as String,
+        fallbackPath: widget.fallbackImage,
+        height: 200,
+        width: double.infinity,
+      ),
     );
   }
 

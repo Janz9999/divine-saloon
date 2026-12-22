@@ -8,6 +8,7 @@ import 'customer_nav.dart';
 import 'profile/profile_ui.dart' show openProfile;
 import 'activity_screen.dart';
 
+import 'pinned_back_button.dart';
 import 'service_catalog.dart';
 import 'service_image.dart';
 import 'treatment_booking_screen.dart';
@@ -45,73 +46,56 @@ class CategoryDetailScreen extends StatelessWidget {
       backgroundColor: Colors.white,
       bottomNavigationBar: _buildBottomNav(context),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildBanner(context),
-              const SizedBox(height: 28),
-              _buildDescription(),
-              const SizedBox(height: 24),
-              for (final c in cards.cast<Map<String, dynamic>>())
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                  child: _CategoryCard(
-                    title: c['title'] as String,
-                    imagePath: c['image'] as String,
-                    fallbackImage: category['banner'] as String,
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TreatmentBookingScreen(
-                          card: c,
-                          fallbackImage: category['banner'] as String,
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildBanner(),
+                  const SizedBox(height: 28),
+                  _buildDescription(),
+                  const SizedBox(height: 24),
+                  for (final c in cards.cast<Map<String, dynamic>>())
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                      child: _CategoryCard(
+                        title: c['title'] as String,
+                        imagePath: c['image'] as String,
+                        fallbackImage: category['banner'] as String,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => TreatmentBookingScreen(
+                              card: c,
+                              fallbackImage: category['banner'] as String,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-            ],
-          ),
+                ],
+              ),
+            ),
+            // Pinned above the scroll view so it never scrolls away.
+            // Same spot as before: banner (16, 10) + 12.
+            const PinnedBackButton(left: 28, top: 22),
+          ],
         ),
       ),
     );
   }
 
-  // 1. Large banner photo with back button
-  Widget _buildBanner(BuildContext context) {
-    return Stack(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(24),
-          child: ServiceImage(
-            category['banner'] as String,
-            height: 230,
-            width: double.infinity,
-          ),
-        ),
-        Positioned(
-          top: 12,
-          left: 12,
-          child: GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.3),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.chevron_left,
-                color: Colors.white,
-                size: 28,
-              ),
-            ),
-          ),
-        ),
-      ],
+  // 1. Large banner photo (the back button is pinned on top, see build)
+  Widget _buildBanner() {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: ServiceImage(
+        category['banner'] as String,
+        height: 230,
+        width: double.infinity,
+      ),
     );
   }
 
